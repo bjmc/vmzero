@@ -32,6 +32,23 @@ just clean                  # wipe dist/ and scratch/
 
 Build artifacts land in `dist/`; the ufbt SDK cache lives in `~/.ufbt`.
 
+## Upstream dependencies (what we did *not* vendor)
+
+`vmu_core.c/.h` is self-contained (`stdlib.h`, `string.h` only). The rest of
+PSP2DC's `psp/app/` is host glue in two layers:
+
+A full shallow clone of upstream sits in `scratch/PSP2DC` (`just upstream`),
+so the vendored files can be diffed and the tooling in `scripts/dev/` used
+without network access. If that clone is ever missing, its `psp/app/cardfs.c`
+was pinned at commit `650a899`.
+
+| Upstream file | Needs | Verdict for us |
+| --- | --- | --- |
+| `vmu_game.c/.h` | `pspkernel.h`, `psprtc.h`, `pspaudio.h`, `vmu_sa.h` | **Reimplement, don't vendor.** It is ~110 lines of PSP glue: a `static VmuCore *g_core`, `memcpy` of the 128 KiB card (plus a second 128 KiB copy in `g_card_at_start`), `sceKernelGetSystemTimeLow()` as the frame clock, an LCD transpose loop, and a PSP audio thread. On Flipper the equivalent is `vmu_core_run(us)`, a canvas blit, and an optional PWM buzzer. |
+| `cardfs.c/.h` | libc only (`stdio.h`, `string.h`, `snprintf`) | **Candidate for vendoring later.** ~530 lines of plain-C VMU filesystem handling over a 128 KiB image: list/copy/delete saves, `cardfs_add`, `cardfs_import_vms/dci`, `cardfs_vms_is_game`, defrag/check/repair. This is exactly the layer that lets us run a raw `.VMS` without a pre-built card image — and upstream tests it on the host (`scripts/dev/cardfs-test.c`), so it should port to Flipper with only `snprintf` and no PSP symbols. |
+| `cards.c/.h` | `pspkernel.h`, `pspiofilemgr.h` | Mostly skip: PSP file IO, which Flipper's Storage API replaces. **But port one function:** `cards_format()` (20 lines) lays out an empty card and is pure byte maths — `cardfs.c` has no formatter. Swap its `sceRtcGetCurrentClockLocalTime` for the Flipper RTC and we can format a blank card on the SD card at first run instead of shipping a 128 KiB blob. |
+| `vmu_sa.c/.h` | PSP + `cards`/`cardfs`/`vmu_game` | Skip: standalone VMU shell (GAME/TIME/FILE modes), out of scope. |
+
 ## Emulator core API (from `vmu_core.h`)
 
 ```c

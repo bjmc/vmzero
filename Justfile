@@ -14,6 +14,10 @@ launch *ARGS:
 cdb:
     uv run ufbt cdb
 
+# Shallow-clone upstream PSP2DC into scratch/ for reference (diff, scripts/dev)
+upstream *ARGS:
+    git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/PSP2DC
+
 # Wipe build outputs (dist/) and local experiments (scratch/), keeping the ufbt SDK cache
 clean:
     rm -rf dist
