@@ -69,40 +69,90 @@ const uint8_t *vmu_core_flash(const VmuCore*);            /* 128 KiB */
 int      vmu_core_bios_exit(const VmuCore*);
 ```
 
-`vmu_core_load_flash()` wants a **whole 128 KiB card image** (a VMU filesystem
-with the game at block 0) — not a raw `.VMS`. A shorter image is zero-padded.
+`vmu_core_load_flash()` takes any length; a short image is zero-padded, and for
+a game the `.VMS` bytes belong at block 0, so a bare `.VMS` loads directly. See
+"`.VMS` files vs card images" above.
 
-## Memory: the flash array is the whole problem
+## `.VMS` files vs card images
 
-`VmuCore` is a single `calloc` of **≈130 KiB** because it embeds the VMU's full
-128 KiB flash (`uint8_t flash[VMU_CORE_FLASH_BYTES]`) plus ~2 KiB of CPU/RAM
-state. That leaves only ~62 KiB of the Flipper's RAM for furi, the GUI, the
-canvas and a ROM buffer.
+Two different things, often conflated:
 
-The good news, measured over every game in `vmu_pack/`:
+- **Bare `.VMS`** — just the game's bytes (3.5 KiB for Bounce). This is what you
+  download and what we want to load.
+- **Card image** — all 128 KiB of VMU flash: the game at block 0, a directory
+  entry naming it, a FAT chaining its blocks, the root block, plus ~119 KiB of
+  erased 0xFF.
 
-- The BIOS gives a game **one unbroken run from block 0, at most 128 blocks
-  (64 KiB)** — upstream enforces this in `cardfs_add`. Every test game fits.
-- So for single-game use the 64 KiB above the game is *mapped but
-  unreachable*. It only has to hold a filesystem if we want multi-save cards.
+For a *game*, the `.VMS` **is** the first N bytes of a card image — verified
+byte for byte:
 
-Two designs follow, both small enough to be worth doing in Phase 2:
+```
+Bounce.vms          :   3584 bytes
+card image          : 131072 bytes
+card[:3584] == vms  : True
+```
 
-| Design | `VmuCore` | Notes |
-| --- | --- | --- |
-| **A. Full card** (current core) | ~130 KiB | Needs `cardfs_add` to lay a `.vms` into a 128 KiB card first; do **not** link `cardfs_import_vms`/`cardfs_copy`/`cardfs_defrag`, whose `static [100 KiB]` scratch buffers are real `.bss` (adds ~100 KiB). Only `cardfs.c`'s own statics are small (`CardFile there[200]` ≈ 8 KiB). |
-| **B. Trimmed flash** (preferred) | 3–66 KiB | Optional `flash_bytes` in `VmuCore`: allocate `game_blocks * 512` instead of 128 KiB. Saves can live above it lazily (Design C's page cache) or not at all. |
+So no card needs building to run a game: `memcpy(flash, vms, size)` puts the
+code exactly where the CPU starts. Card layout (`cardfs_*`, upstream's
+`card-add-game.py`) is only needed for the *extras* — telling a game from a
+save, multi-save cards, repairing saves.
 
-Design C — *streaming* every `LDF`/`STF`/`FM_*` through Storage — keeps RAM
-constant (~4 KiB) but makes each flash access an SD round-trip; with games
-writing saves at 60 Hz that is slower than re-reading a card. **Start with B,
-keep C as the escape hatch** if saves turn out to matter more than speed.
+Measured on `vmu_pack/` (126 games, 8 s each, no input):
 
-Either way the app never needs a *filesystem manager UI*: one `.VMS` chosen at
-launch (file browser, or a file-association for `.vms`), loaded at block 0, and
-the save either dropped on exit or written back as the same `.vms` file.
-`cardfs.c` is then only the `.vms`-to-card translator — which is why it is
-fine to vendor it whole now and let the linker drop what the app does not call.
+| | |
+| --- | --- |
+| Bare `.VMS` vs 128 KiB card image | **123/126 identical** (hash of the whole framebuffer, icons, instruction count) |
+| Games that never touch flash above their own blocks | **121/126** |
+| Games that touch the save/system area (blocks 241–254) | 4 (Shenmue, Nanwaka, MarvelVsCapcom2, TrickStyleJr) |
+| Games that read past their own file end | 5 (PopNVM 1–3 ×277 reads, ChaoAdventure2 ×2, Shenmue ×32) |
+
+The 3 that differ from a card image are the PopNVM volumes, which *read* past
+their file end; they still render identically when the buffer is zero-filled.
+
+## Memory: trimmed flash (design B)
+
+`VmuCore` is 129.6 KiB only because it inlines the whole 128 KiB flash. Moving
+that out (pointer + length) and `calloc`ing one block makes the base struct
+**1,680 bytes**:
+
+| Configuration | `VmuCore` |
+| --- | --- |
+| Stock (128 KiB flash inline) | 129.6 KiB |
+| Trimmed to the `.VMS` size | 1,680 B + file |
+| — Bounce (3.5 KiB) | 5.1 KiB |
+| — median game (15 KiB) | 16.6 KiB |
+| — largest game (64 KiB) | 65.6 KiB |
+| Fixed 64 KiB trim | 65.6 KiB |
+
+That leaves 60–125 KiB for furi, the GUI and the canvas instead of ~62 KiB.
+
+Trimming was validated against the stock core: for 123/126 games the trimmed
+core produces **the same framebuffer hash, icon state and instruction count**.
+PopNVM's three volumes differ only in the reads they take past the end of the
+buffer (they read erased flash, which a trimmed buffer cannot supply).
+
+**Recommended:** `flash_len = clamp(round_up(file_size, 512), 16 KiB, 64 KiB)`.
+The floor covers games that poke at low flash; the 64 KiB cap is the BIOS's own
+game-area limit, and only the handful of save-writing games lose their saves.
+
+## Choosing a file natively
+
+The FAP manifest has **no file-association field** (checked against
+`documentation/AppManifests.md` in firmware `dev`: `fap_*` covers version, icon,
+libs, category, description, author, weburl, icon_assets, extbuild,
+private_libs, file_assets — nothing for extensions). So "double-click a `.VMS`
+in the Archive and have it launch us" is not available to an external app.
+
+The native options that *are* supported:
+
+- `dialogs_file_browser_show()` + `dialog_file_browser_set_basic_options()`
+  with `"vms"` — the standard, native file browser, no custom UI code.
+- The `file_browser` **view module** (one of the documented view modules), if we
+  want it embedded in a scene alongside our own views.
+- A `.fap` dropped in `/ext/apps/…` shows in the Archive with the native
+  "Open" action, which calls `vmu_emulator_app(NULL)`; a chosen path can be
+  remembered in the app's `.settings` file so the second launch starts the
+  last game directly.
 
 ## Memory notes
 
