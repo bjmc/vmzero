@@ -109,31 +109,56 @@ Measured on `vmu_pack/` (126 games, 8 s each, no input):
 The 3 that differ from a card image are the PopNVM volumes, which *read* past
 their file end; they still render identically when the buffer is zero-filled.
 
-## Memory: trimmed flash (design B)
+## Memory: a fixed 64 KiB game area (design B)
 
-`VmuCore` is 129.6 KiB only because it inlines the whole 128 KiB flash. Moving
-that out (pointer + length) and `calloc`ing one block makes the base struct
-**1,680 bytes**:
+The VMU's flash is a fixed 128 KiB, so "allocate a template and load the `.VMS`
+into it" works — the only question is **how big a template**.
+
+The answer comes from the emulated BIOS itself. `bios_write_flash()` refuses
+any write past the game's own blocks:
+
+```c
+int last = game_blocks(c) - 1;            /* from the card directory */
+if (bank || last <= 0 || last >= 128 || (int)hi > last * 2 + 1) {
+    write_data(c, ACC, 0xff);             /* refused */
+    return;
+}
+```
+
+Games therefore **cannot save outside their own file**. Measured: Shenmue's
+writes land in blocks 24–40 (bytes 12–20 KiB) of its own 50-block file;
+TrickStyleJr writes 128 bytes just past its 7-block file; MarvelVsCapcom2 and
+Nanwaka make no persistent change at all. Nothing writes into the card's
+save/system area (blocks 241–254) on `vmu_pack/`.
+
+So a **fixed 64 KiB game area** (the BIOS's own maximum game size, 128 blocks)
+is both the cheapest and the most faithful choice:
 
 | Configuration | `VmuCore` |
 | --- | --- |
 | Stock (128 KiB flash inline) | 129.6 KiB |
-| Trimmed to the `.VMS` size | 1,680 B + file |
-| — Bounce (3.5 KiB) | 5.1 KiB |
-| — median game (15 KiB) | 16.6 KiB |
-| — largest game (64 KiB) | 65.6 KiB |
-| Fixed 64 KiB trim | 65.6 KiB |
+| **Fixed 64 KiB game area** | **65.6 KiB** |
+| Trimmed to the `.VMS` size (3.5–64 KiB) | 5.1–65.6 KiB |
 
-That leaves 60–125 KiB for furi, the GUI and the canvas instead of ~62 KiB.
+Verified: with a 64 KiB template, **all 126 games produce a framebuffer/icon/
+instruction-count identical to the full 128 KiB card image** — including the
+three PopNVM volumes that read past their file end (they read erased flash,
+which the zero-filled template supplies) and Shenmue, the only game that
+actually writes.
 
-Trimming was validated against the stock core: for 123/126 games the trimmed
-core produces **the same framebuffer hash, icon state and instruction count**.
-PopNVM's three volumes differ only in the reads they take past the end of the
-buffer (they read erased flash, which a trimmed buffer cannot supply).
+That leaves ~126 KiB of the Flipper's RAM for furi, the GUI and the canvas,
+versus ~62 KiB for the stock core.
 
-**Recommended:** `flash_len = clamp(round_up(file_size, 512), 16 KiB, 64 KiB)`.
-The floor covers games that poke at low flash; the 64 KiB cap is the BIOS's own
-game-area limit, and only the handful of save-writing games lose their saves.
+### Keeping saves possible
+
+Nothing about this forbids save persistence. The flash image is just memory:
+
+- `vmu_core_flash()` already exposes it, so a save is "diff the game area and
+  write the changed 512-byte blocks next to the `.VMS`" (`game.vms` →
+  `game.sav`). No card filesystem needed.
+- If a game ever needs more than its own blocks (none in `vmu_pack/` does),
+  `flash_len` can be raised for that game at load time — it is a parameter of
+  `vmu_core_create_sized()`, not a compile-time constant.
 
 ## Choosing a file natively
 
