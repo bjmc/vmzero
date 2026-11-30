@@ -13,11 +13,13 @@ the emulator core; there is no rendering/input/loading yet.
 | Path | What it is |
 | --- | --- |
 | `src/vmu_core.c`, `src/vmu_core.h` | Vendored emulator core (unmodified upstream) |
+| `src/cardfs.c`, `src/cardfs.h` | Vendored VMU filesystem (unmodified upstream, libc-only) |
 | `src/vmu_emulator.c` | Flipper app entry point (`vmu_emulator_app`) |
 | `application.fam` | FAP manifest; builds every `src/*.c` |
 | `licenses/` | Upstream licences (PSP2DC MIT, libevmu MIT) |
 | `images/` | Icon assets compiled into the FAP |
 | `scratch/` | Local experiments, gitignored, wiped by `just clean` |
+| `vmu_pack/` | Test `.vms`/`.vmi`/`.dci` files, gitignored (126 games, all ≤ 64 KiB) |
 
 ## Toolchain
 
@@ -70,10 +72,40 @@ int      vmu_core_bios_exit(const VmuCore*);
 `vmu_core_load_flash()` wants a **whole 128 KiB card image** (a VMU filesystem
 with the game at block 0) — not a raw `.VMS`. A shorter image is zero-padded.
 
+## Memory: the flash array is the whole problem
+
+`VmuCore` is a single `calloc` of **≈130 KiB** because it embeds the VMU's full
+128 KiB flash (`uint8_t flash[VMU_CORE_FLASH_BYTES]`) plus ~2 KiB of CPU/RAM
+state. That leaves only ~62 KiB of the Flipper's RAM for furi, the GUI, the
+canvas and a ROM buffer.
+
+The good news, measured over every game in `vmu_pack/`:
+
+- The BIOS gives a game **one unbroken run from block 0, at most 128 blocks
+  (64 KiB)** — upstream enforces this in `cardfs_add`. Every test game fits.
+- So for single-game use the 64 KiB above the game is *mapped but
+  unreachable*. It only has to hold a filesystem if we want multi-save cards.
+
+Two designs follow, both small enough to be worth doing in Phase 2:
+
+| Design | `VmuCore` | Notes |
+| --- | --- | --- |
+| **A. Full card** (current core) | ~130 KiB | Needs `cardfs_add` to lay a `.vms` into a 128 KiB card first; do **not** link `cardfs_import_vms`/`cardfs_copy`/`cardfs_defrag`, whose `static [100 KiB]` scratch buffers are real `.bss` (adds ~100 KiB). Only `cardfs.c`'s own statics are small (`CardFile there[200]` ≈ 8 KiB). |
+| **B. Trimmed flash** (preferred) | 3–66 KiB | Optional `flash_bytes` in `VmuCore`: allocate `game_blocks * 512` instead of 128 KiB. Saves can live above it lazily (Design C's page cache) or not at all. |
+
+Design C — *streaming* every `LDF`/`STF`/`FM_*` through Storage — keeps RAM
+constant (~4 KiB) but makes each flash access an SD round-trip; with games
+writing saves at 60 Hz that is slower than re-reading a card. **Start with B,
+keep C as the escape hatch** if saves turn out to matter more than speed.
+
+Either way the app never needs a *filesystem manager UI*: one `.VMS` chosen at
+launch (file browser, or a file-association for `.vms`), loaded at block 0, and
+the save either dropped on exit or written back as the same `.vms` file.
+`cardfs.c` is then only the `.vms`-to-card translator — which is why it is
+fine to vendor it whole now and let the linker drop what the app does not call.
+
 ## Memory notes
 
-- `sizeof(VmuCore)` is **≈130 KiB** (128 KiB flash + RAM banks + state), and it
-  is a single `calloc` — so it must live on the heap, never the stack.
-- Only ~62 KiB of the Flipper's usable RAM would remain for furi, the GUI and
-  the framebuffer. Phase 4 will need to shrink the flash array (e.g. stream the
-  card image from SD instead of keeping it resident).
+- `sizeof(VmuCore)` with the stock core is **≈130 KiB**; see the section above
+  for the trimmed design. Either way it is a single `calloc` — heap, never
+  stack.

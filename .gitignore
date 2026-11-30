@@ -13,3 +13,5 @@ __pycache__/
 
 # local experiments -- `just clean` wipes these
 scratch/
+# Source for VMU roms, don't clean this
+vmu_pack/
