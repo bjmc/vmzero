@@ -1,0 +1,14 @@
+App(
+    appid="vmu_emulator",
+    name="VMU Emulator",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="vmu_emulator_app",
+    stack_size=4 * 1024,
+    fap_category="Games",
+    fap_version="0.1",
+    fap_icon="vmu_emulator.png",
+    fap_description="Minimal VMU (Dreamcast memory card) emulator",
+    fap_author="vmzero",
+    sources=["src/*.c"],
+    fap_icon_assets="images",
+)

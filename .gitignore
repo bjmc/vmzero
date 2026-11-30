@@ -1,0 +1,15 @@
+# Flipper build outputs
+dist/
+*.fap
+*.elf
+*.map
+
+# ufbt / editor
+.ufbt/
+.vscode/compile_commands.json
+__pycache__/
+*.py[co]
+.venv/
+
+# local experiments -- `just clean` wipes these
+scratch/
