@@ -14,15 +14,27 @@ launch *ARGS:
 cdb:
     uv run ufbt cdb
 
-# Shallow-clone upstream PSP2DC into scratch/ for reference (diff, scripts/dev)
-upstream *ARGS:
-    git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/PSP2DC
+# Verify every game in vmu_pack/ (needs `just upstream` first)
+check:
+    tools/check.sh
+    tools/check.sh asan
 
-# Wipe build outputs (dist/) and local experiments (scratch/), keeping the ufbt SDK cache
+# Lint the app's own sources (the vendored core keeps upstream's style)
+lint:
+    uv run ufbt lint 2>&1 | grep -E "src/(vmu_emu|vmu_screen|vmu_app_i)" || true
+
+# Shallow-clone upstream PSP2DC into scratch/upstream for reference
+upstream *ARGS:
+    git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
+
+# Wipe build outputs only; scratch/ (upstream clone, card images) is kept
 clean:
-    rm -rf dist
+    rm -rf dist build
+
+# Also remove scratch/ helpers (harnesses, card images) when they are stale
+scratch-clean:
     find scratch -mindepth 1 ! -name '.gitkeep' -delete
 
-# Wipe everything, including the shared ufbt SDK build cache in ~/.ufbt
-distclean: clean
+# Wipe everything: build outputs, scratch/, and the shared ufbt SDK cache
+distclean: clean scratch-clean
     rm -rf ~/.ufbt/build

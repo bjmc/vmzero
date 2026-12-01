@@ -108,7 +108,12 @@ static const uint16_t isr_addr[IRQ_COUNT] = {
 };
 
 struct VmuCore {
-    uint8_t  flash[VMU_CORE_FLASH_BYTES];
+    /* The card image. Allocated in the same block as the struct (see
+     * vmu_core_create_sized), so a game costs sizeof(VmuCore) + its own
+     * blocks instead of a fixed 128 KiB. Reads and writes at or past
+     * flash_len see zeroes, as an unwritten card does. */
+    uint8_t *flash;
+    uint32_t flash_len;
     uint8_t  ram[2][256];
     uint8_t  sfr[128];
     uint8_t  xram[3][128];
@@ -258,9 +263,25 @@ static void set_acc(VmuCore *c, unsigned v)
     R(ACC) = v;
 }
 
+/* Every flash read goes through here: a trimmed card reads as zero past its
+ * end, so no access can leave the allocation. */
+static uint8_t flash_byte(const VmuCore *c, unsigned addr)
+{
+    addr &= 0x1ffff;
+    return addr < c->flash_len ? c->flash[addr] : 0;
+}
+
+/* Similarly for writes: a write past the end of a trimmed card is dropped,
+ * as the emulated BIOS already refuses ones outside the game's own blocks. */
+static void flash_put(VmuCore *c, unsigned addr, uint8_t val)
+{
+    addr &= 0x1ffff;
+    if (addr < c->flash_len) c->flash[addr] = val;
+}
+
 static uint8_t ext_byte(const VmuCore *c, unsigned addr)
 {
-    return c->ext_rom ? 0 : c->flash[addr & 0x1ffff];
+    return c->ext_rom ? 0 : flash_byte(c, addr);
 }
 
 static void write_data(VmuCore *c, unsigned addr, unsigned val)
@@ -439,13 +460,17 @@ static void bios_tick_second(VmuCore *c)
 /* the size in blocks of the card's GAME file, from its directory */
 static int game_blocks(const VmuCore *c)
 {
-    const uint8_t *root = c->flash + 255 * 512;
+    const uint8_t *root;
+    /* A trimmed image has no root block: the game is the whole of it. */
+    if (c->flash_len < VMU_CORE_FLASH_BYTES) return (int)((c->flash_len + 511) / 512);
+    root = c->flash + 255 * 512;
     unsigned dir_last = root[0x4a] | root[0x4b] << 8, dir_size = root[0x4c] | root[0x4d] << 8;
     unsigned first = dir_last - dir_size + 1, e;
     for (e = 0; e < dir_size * 512 / 32; e++) {
         unsigned off = first * 512 + e * 32;
-        if (off + 32 > VMU_CORE_FLASH_BYTES) break;
-        if (c->flash[off] == 0xcc) return c->flash[off + 0x18] | c->flash[off + 0x19] << 8;
+        if (off + 32 > c->flash_len) break;
+        if (flash_byte(c, off) == 0xcc)
+            return flash_byte(c, off + 0x18) | flash_byte(c, off + 0x19) << 8;
     }
     return 0;
 }
@@ -461,7 +486,7 @@ static void bios_write_flash(VmuCore *c)
         return;
     }
     write_data(c, ACC, 0);
-    for (i = 0; i < 128; i++) c->flash[(hi << 8 | lo) + i] = c->ram[1][USR_FM_BUF + i];
+    for (i = 0; i < 128; i++) flash_put(c, (hi << 8 | lo) + i, c->ram[1][USR_FM_BUF + i]);
 }
 
 static unsigned fm_addr(const VmuCore *c)
@@ -483,12 +508,14 @@ static unsigned call_bios(VmuCore *c, unsigned pc)
     case 0x110:                                  /* FM_VRF_EX */
         a = fm_addr(c);
         for (i = 0; i < 0x80; i++)
-            if ((r = c->flash[(a & ~0xffu) | ((a + i) & 0xff)] ^ c->ram[1][USR_FM_BUF + i]) != 0) break;
+            if ((r = flash_byte(c, (a & ~0xffu) | ((a + i) & 0xff)) ^ c->ram[1][USR_FM_BUF + i]) != 0)
+                break;
         write_data(c, ACC, r);
         return 0x115;
     case 0x120:                                  /* FM_PRD_EX */
         a = fm_addr(c);
-        for (i = 0; i < 0x80; i++) c->ram[1][USR_FM_BUF + i] = c->flash[(a & ~0xffu) | ((a + i) & 0xff)];
+        for (i = 0; i < 0x80; i++)
+            c->ram[1][USR_FM_BUF + i] = flash_byte(c, (a & ~0xffu) | ((a + i) & 0xff));
         return 0x125;
     case 0x130:                                  /* TIMER_EX: the clock, every other half second */
         if (!((c->ram[0][SYS_HALF_SEC] ^= 1) & 1)) bios_tick_second(c);
@@ -810,7 +837,10 @@ static void run_next(VmuCore *c)
         if (v & m) { write_data(c, a, v & ~m); c->pc += REL8(b2); }
         break;
     case 0x50:                                                   /* LDF */
-        write_data(c, ACC, c->flash[(R(FPR) & 1u) << 16 | R(TRH) << 8 | R(TRL)]);
+    {
+        unsigned a = (R(FPR) & 1u) << 16 | R(TRH) << 8 | R(TRL);
+        write_data(c, ACC, flash_byte(c, a));
+    }
         break;
     case 0x51: {                                                 /* STF */
         unsigned addr = R(TRH) << 8 | R(TRL), acc = R(ACC), fpr = R(FPR);
@@ -829,7 +859,7 @@ static void run_next(VmuCore *c)
             if (c->prg_state == 3 && (addr & 0x7f)) {
                 c->prg_state = 0;
             } else {
-                c->flash[addr] = acc;
+                flash_put(c, addr, (uint8_t)acc);
                 if (++c->prg_state == 128 + 3) c->prg_state = 0;
             }
         }
@@ -872,7 +902,7 @@ static void run_next(VmuCore *c)
     case 0xc1:                                                   /* LDC */
         a = R(ACC) + (R(TRL) | R(TRH) << 8);
         if (R(EXT) == 0) a += 0x10000;           /* (flash bank 1) */
-        write_data(c, ACC, c->ext_rom || a >= VMU_CORE_FLASH_BYTES ? 0 : c->flash[a]);
+        write_data(c, ACC, c->ext_rom ? 0 : flash_byte(c, a));
         break;
     case 0xc2:                                                   /* XCH */
         a = DIRECT9; v = R(ACC); m = read_data(c, a);
@@ -957,8 +987,21 @@ void vmu_core_run(VmuCore *c, uint32_t microseconds)
 
 VmuCore *vmu_core_create(void)
 {
-    VmuCore *c = (VmuCore *)calloc(1, sizeof(VmuCore));
+    return vmu_core_create_sized(VMU_CORE_GAME_BYTES);
+}
+
+/* One calloc: the struct and its flash back to back. flash_len may be any
+ * size, but a game's is at most VMU_CORE_GAME_BYTES (the BIOS's limit) and
+ * never zero. */
+VmuCore *vmu_core_create_sized(uint32_t flash_len)
+{
+    VmuCore *c;
+
+    if (!flash_len || flash_len > VMU_CORE_FLASH_BYTES) return NULL;
+    c = (VmuCore *)calloc(1, sizeof(VmuCore) + flash_len);
     if (!c) return NULL;
+    c->flash = (uint8_t *)(c + 1);
+    c->flash_len = flash_len;
     c->bios_exit = -1;
     vmu_core_reset(c);
     return c;
@@ -971,9 +1014,9 @@ void vmu_core_destroy(VmuCore *c)
 
 void vmu_core_load_flash(VmuCore *c, const uint8_t *img, size_t bytes)
 {
-    if (bytes > VMU_CORE_FLASH_BYTES) bytes = VMU_CORE_FLASH_BYTES;
+    if (bytes > c->flash_len) bytes = c->flash_len;
     memcpy(c->flash, img, bytes);
-    memset(c->flash + bytes, 0, VMU_CORE_FLASH_BYTES - bytes);
+    memset(c->flash + bytes, 0, c->flash_len - bytes);
 }
 
 /* libevmu's reset with its emulated BIOS: memory first (in this order, the
@@ -1091,4 +1134,14 @@ const uint8_t *vmu_core_flash(const VmuCore *c)
 int vmu_core_bios_exit(const VmuCore *c)
 {
     return c->bios_exit;
+}
+
+uint8_t *vmu_core_flash_mut(VmuCore *c)
+{
+    return c->flash;
+}
+
+uint32_t vmu_core_flash_len(const VmuCore *c)
+{
+    return c->flash_len;
 }

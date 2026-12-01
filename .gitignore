@@ -11,7 +11,8 @@ __pycache__/
 *.py[co]
 .venv/
 
-# local experiments -- `just clean` wipes these
+# local experiments and the upstream clone -- not wiped by `just clean`
 scratch/
+build/
 # Source for VMU roms, don't clean this
 vmu_pack/

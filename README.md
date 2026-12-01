@@ -5,21 +5,26 @@ built on the plain-C core from [`pleft/PSP2DC`](https://github.com/pleft/PSP2DC)
 (`psp/app/vmu_core.c`, derived from libevmu). The goal is *playable*, not
 cycle-accurate, inside the Flipper's tight RAM budget.
 
-Status: **Phase 1** — scaffolding + core integration. The app builds and links
-the emulator core; there is no rendering/input/loading yet.
+Status: **Phase 2** — playable. The app picks a `.VMS` with the native file
+browser, loads it straight into a 64 KiB trimmed card, emulates the VMU at
+60 Hz, renders its 48x32 LCD at 2x, and maps the Flipper's buttons. Saves are
+not written back yet (see "Keeping saves possible").
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/vmu_core.c`, `src/vmu_core.h` | Vendored emulator core (unmodified upstream) |
-| `src/cardfs.c`, `src/cardfs.h` | Vendored VMU filesystem (unmodified upstream, libc-only) |
-| `src/vmu_emulator.c` | Flipper app entry point (`vmu_emulator_app`) |
+| `src/vmu_core.c`, `src/vmu_core.h` | Emulator core (upstream, plus the trimmed-flash change below) |
+| `src/vmu_emu.c` | The app: pick, load, run loop, input, exit |
+| `src/vmu_screen.c`, `src/vmu_screen.h` | VMU LCD -> canvas (2x, centred) |
+| `src/vmu_app_i.h` | App struct, frame step, paths |
+| `src/cardfs.c`, `src/cardfs.h` | Vendored VMU filesystem (unmodified, libc-only; not yet used by the app) |
 | `application.fam` | FAP manifest; builds every `src/*.c` |
+| `tools/` | Host-side checks (see "Verifying") |
 | `licenses/` | Upstream licences (PSP2DC MIT, libevmu MIT) |
 | `images/` | Icon assets compiled into the FAP |
-| `scratch/` | Local experiments, gitignored, wiped by `just clean` |
 | `vmu_pack/` | Test `.vms`/`.vmi`/`.dci` files, gitignored (126 games, all ≤ 64 KiB) |
+| `scratch/`, `build/` | Local clones and check binaries, gitignored |
 
 ## Toolchain
 
@@ -29,7 +34,8 @@ Dependencies are managed with `uv` (see `pyproject.toml`); `ufbt` builds the FAP
 uv sync                     # install ufbt + the flipper MCP server
 just build                  # build dist/vmu_emulator.fap
 just launch                 # build, upload and start on a connected Flipper
-just clean                  # wipe dist/ and scratch/
+just check                  # verify every game in vmu_pack/ (see "Verifying")
+just clean                  # wipe dist/ and build/ (scratch/ is kept)
 ```
 
 Build artifacts land in `dist/`; the ufbt SDK cache lives in `~/.ufbt`.
@@ -54,7 +60,9 @@ was pinned at commit `650a899`.
 ## Emulator core API (from `vmu_core.h`)
 
 ```c
-VmuCore *vmu_core_create(void);                       /* calloc's ~130 KiB */
+/* one calloc: the struct plus flash_len bytes of card, ~66 KiB for a game */
+VmuCore *vmu_core_create(void);                        /* VMU_CORE_GAME_BYTES */
+VmuCore *vmu_core_create_sized(uint32_t flash_len);
 void     vmu_core_load_flash(VmuCore*, const uint8_t *img, size_t bytes);
 void     vmu_core_reset(VmuCore*);
 void     vmu_core_set_datetime(VmuCore*, int y, int mo, int d, int h, int mi, int s);
@@ -65,13 +73,64 @@ void     vmu_core_lcd(const VmuCore*, uint8_t out[32][48]);
 unsigned vmu_core_icons(const VmuCore*);
 int      vmu_core_screen_on(const VmuCore*);
 int      vmu_core_tone(const VmuCore*, unsigned *period, unsigned *inv_pulse);
-const uint8_t *vmu_core_flash(const VmuCore*);            /* 128 KiB */
+uint8_t *vmu_core_flash_mut(VmuCore*);                   /* read a .VMS here */
+const uint8_t *vmu_core_flash(const VmuCore*);            /* flash_len bytes */
+uint32_t vmu_core_flash_len(const VmuCore*);
 int      vmu_core_bios_exit(const VmuCore*);
 ```
 
 `vmu_core_load_flash()` takes any length; a short image is zero-padded, and for
 a game the `.VMS` bytes belong at block 0, so a bare `.VMS` loads directly. See
 "`.VMS` files vs card images" above.
+
+## What the app does
+
+```sh
+/ext/apps_data/vmu/         <- put .vms games here (the app makes the folder)
+```
+
+1. Launch **VMU Emulator** from the Archive.
+2. The native file browser opens, filtered to `.vms`. If dialogs are
+   unavailable (the FAP Studio simulator's bridge, or a bare device) the app
+   falls back to the first `.vms` in that folder.
+3. The game is read straight into the core's own 64 KiB flash allocation --
+   no second buffer, no card image.
+4. It runs at 60 Hz; the 48x32 LCD is drawn 2x and centred (96x64).
+5. **Back** (short, no game) or **Back held** leaves.
+
+Buttons: D-pad -> VMU D-pad, **OK** -> VMU **A**. The VMU's B, MODE and SLEEP
+are unmapped for now because the Flipper has three buttons fewer than the VMU
+has inputs; Back is reserved for leaving.
+
+### The one change to the vendored core
+
+`vmu_core.c` is upstream except that the flash is no longer a 128 KiB array
+inside the struct:
+
+- it is a `uint8_t *flash` + `uint32_t flash_len`, allocated in the same block
+  as the struct (`vmu_core_create_sized()`), and
+- **every** flash read and write goes through `flash_byte()`/`flash_put()`,
+  which return zero / drop the write past `flash_len`.
+
+The second point is not cosmetic: `FM_VRF_EX` and `FM_PRD_EX` index the flash
+with a 17-bit address, so before the bounds check a trimmed card was a real
+heap overflow (AddressSanitizer caught it on Shenmue). `vmu_core_create()` is
+`vmu_core_create_sized(VMU_CORE_GAME_BYTES)`, so the default is a 64 KiB game
+area.
+
+## Verifying
+
+`tools/` holds host-side checks that do not need a Flipper:
+
+```sh
+just upstream     # clone PSP2DC into scratch/upstream (once)
+just check        # every game: trimmed load path vs a full 128 KiB card
+                  # image, then the same games under AddressSanitizer
+```
+
+Both pass on all 126 games in `vmu_pack/`. `tools/frame.c` prints a hash of the
+picture after N seconds, so the two load paths can be compared exactly;
+`tools/mkcard.py` formats a blank card for the comparison.
 
 ## `.VMS` files vs card images
 
@@ -168,10 +227,12 @@ libs, category, description, author, weburl, icon_assets, extbuild,
 private_libs, file_assets — nothing for extensions). So "double-click a `.VMS`
 in the Archive and have it launch us" is not available to an external app.
 
-The native options that *are* supported:
+The native options that *are* supported — **and what the app uses**:
 
 - `dialogs_file_browser_show()` + `dialog_file_browser_set_basic_options()`
-  with `"vms"` — the standard, native file browser, no custom UI code.
+  with `"vms"` — the standard, native file browser, no custom UI code. The app
+  starts it in `/ext/apps_data/vmu`. If dialogs are unavailable (the simulator's
+  bridge) it falls back to the first `.vms` in that folder.
 - The `file_browser` **view module** (one of the documented view modules), if we
   want it embedded in a scene alongside our own views.
 - A `.fap` dropped in `/ext/apps/…` shows in the Archive with the native
@@ -181,6 +242,11 @@ The native options that *are* supported:
 
 ## Memory notes
 
-- `sizeof(VmuCore)` with the stock core is **≈130 KiB**; see the section above
-  for the trimmed design. Either way it is a single `calloc` — heap, never
-  stack.
+- `sizeof(VmuCore)` is **1,680 B** plus the flash; the app allocates 64 KiB of
+  flash, so the emulator is one 65.6 KiB heap block, never on the stack.
+- The app's own static RAM is one 768-byte XBM (`src/vmu_screen.c`), kept out
+  of the stack because the draw callback runs there.
+- Frame pacing follows upstream: VMU time is the real elapsed time since the
+  last frame, clamped to 50 ms, so a stall does not become game time. There is
+  no PAL/NTSC choice to make — the VMU has no video output and runs off its
+  own crystal.

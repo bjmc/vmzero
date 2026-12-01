@@ -12,7 +12,11 @@
 
 typedef struct VmuCore VmuCore;
 
+/* the VMU's whole flash: a full card image */
 #define VMU_CORE_FLASH_BYTES (128 * 1024)
+/* the largest a game can be: the BIOS gives a game one run from block 0,
+ * at most 128 blocks (Sega VMU manual) */
+#define VMU_CORE_GAME_BYTES  (128 * 512)
 
 /* the buttons, as vmu_core_set_buttons takes them */
 #define VMU_BTN_UP    0x01
@@ -30,11 +34,15 @@ typedef struct VmuCore VmuCore;
 #define VMU_ICON_CLOCK 0x4
 #define VMU_ICON_FLASH 0x8
 
-VmuCore *vmu_core_create(void);                  /* NULL when out of memory */
+/* flash_len is how much card the core gets (VMU_CORE_GAME_BYTES is the
+ * right size for a single game); NULL when out of memory */
+VmuCore *vmu_core_create(void);                  /* VMU_CORE_GAME_BYTES */
+VmuCore *vmu_core_create_sized(uint32_t flash_len);
 void     vmu_core_destroy(VmuCore *c);
 
 /* the whole card (a VMU file system with the game at block 0); a shorter
  * image is padded with zeroes */
+/* copies up to flash_len bytes; the rest of the card reads as zeroes */
 void     vmu_core_load_flash(VmuCore *c, const uint8_t *img, size_t bytes);
 /* power on: the game starts at 0, as the BIOS leaves it; the buttons are released */
 void     vmu_core_reset(VmuCore *c);
@@ -52,7 +60,10 @@ int      vmu_core_screen_on(const VmuCore *c);
 /* the buzzer: 0 when silent, else 1 with its period and the length of its
  * low part, both in counts of the 1/6 quartz cycle (183 us) */
 int      vmu_core_tone(const VmuCore *c, unsigned *period, unsigned *inv_pulse);
-const uint8_t *vmu_core_flash(const VmuCore *c);            /* VMU_CORE_FLASH_BYTES */
+/* the card image, writable: read a game straight into it, no second buffer */
+uint8_t *vmu_core_flash_mut(VmuCore *c);
+const uint8_t *vmu_core_flash(const VmuCore *c);            /* flash_len bytes */
+uint32_t vmu_core_flash_len(const VmuCore *c);
 /* -1 while the game runs; once it has left (MODE's exit, SLEEP, or any BIOS
  * entry the emulated BIOS does not provide) the BIOS address it called. The
  * VMU then idles in the BIOS and the screen keeps its last picture. */
