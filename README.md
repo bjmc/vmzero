@@ -32,6 +32,7 @@ Dependencies are managed with `uv` (see `pyproject.toml`); `ufbt` builds the FAP
 
 ```sh
 uv sync                     # install ufbt + the flipper MCP server
+just patch-mcp              # make MCP-injected button presses reach the GUI
 just build                  # build dist/vmu_emulator.fap
 just launch                 # build, upload and start on a connected Flipper
 just check                  # verify every game in vmu_pack/ (see "Verifying")
@@ -117,6 +118,19 @@ with a 17-bit address, so before the bounds check a trimmed card was a real
 heap overflow (AddressSanitizer caught it on Shenmue). `vmu_core_create()` is
 `vmu_core_create_sized(VMU_CORE_GAME_BYTES)`, so the default is a 64 KiB game
 area.
+
+## Driving the device from the agent (MCP)
+
+`uv sync` installs `flipper-zero-mcp`, which exposes screenshot/navigation tools
+over USB serial. Its press tools send only `input send <key> short`, and the
+firmware's GUI discards a bare `Short` that is not preceded by a `Press` for the
+same key (`gui_input()`, "non-complementary input"). Every injected press is
+therefore a silent no-op.
+
+`just patch-mcp` rewrites the installed package's gesture helpers to emit the
+full `Press` → `Short`/`Long` → `Release` triple. It is idempotent, so re-run it
+after any `uv sync` that reinstalls the package. See
+`tools/bug-input-injection.md` for the upstream report.
 
 ## Verifying
 

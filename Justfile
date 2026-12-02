@@ -23,6 +23,10 @@ check:
 lint:
     uv run ufbt lint 2>&1 | grep -E "src/(vmu_emu|vmu_screen|vmu_app_i)" || true
 
+# Re-apply the venv patch that makes MCP-injected presses reach the GUI
+patch-mcp:
+    uv run python tools/patch_mcp.py
+
 # Shallow-clone upstream PSP2DC into scratch/upstream for reference
 upstream *ARGS:
     git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
