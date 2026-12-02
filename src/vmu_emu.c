@@ -50,6 +50,7 @@ static unsigned vmu_buttons(const VmuApp* app) {
 }
 
 static bool vmu_load_game(VmuApp* app, const char* path);
+static void vmu_publish(VmuApp* app, uint32_t now_ms);
 
 /* Back held for VMU_HOLD_BACK_MS moves up one level:
  *
@@ -123,28 +124,58 @@ static void vmu_tick(void* context) {
      * slow frame stretches VMU time rather than speeding the game up. */
     vmu_core_set_buttons(app->core, vmu_buttons(app));
     vmu_core_run(app->core, VMU_FRAME_US);
-    /* Compose into the back buffer here, on the thread that owns the core, and
-     * publish by flipping: the GUI thread's draw only ever reads a frame that
+    vmu_publish(app, furi_get_tick());
+}
+
+/* Compose a frame on this thread -- the one that owns the core -- and push it
+ * to the panel only if it is worth pushing.
+ *
+ * Two savings, both needed: the panel ships its whole 1 KiB framebuffer per
+ * redraw, so frames are capped at VMU_DRAW_HZ, and a frame identical to what is
+ * already displayed is dropped. The core still steps at 60 Hz either way; this
+ * only governs what the display is asked to do. */
+static void vmu_publish(VmuApp* app, uint32_t now_ms) {
+    uint8_t* back = app->frames[app->back];
+
+    vmu_screen_render(app->core, back, &app->frame_on);
+
+    if(app->shown_valid && now_ms - app->drawn_at_ms < VMU_DRAW_MIN_MS) {
+        return;
+    }
+    /* A static picture -- a paused game, a "Game Over" screen -- would
+     * otherwise be retransmitted every frame for pixels that cannot change. */
+    if(app->shown_valid && memcmp(back, app->shown, VMU_FRAME_BYTES) == 0) {
+        return;
+    }
+
+    memcpy(app->shown, back, VMU_FRAME_BYTES);
+    app->shown_valid = true;
+    app->drawn_at_ms = now_ms;
+    /* Publish by flipping: the GUI thread's draw only ever reads a frame that
      * was complete before the flip. A single buffer let the draw catch it
      * half-overwritten, which showed on screen as streaking.
      *
      * A View does not redraw on its own; view_dispatcher_add_view() installed
      * the update callback that turns this into a GUI redraw. */
-    vmu_screen_render(app->core, app->frames[app->back], &app->frame_on);
     app->front = app->back;
     app->back ^= 1;
     view_commit_model(app->emulator_view, true);
 }
 
-/* Refresh the published frame without stepping the core: needed when a game is
- * loaded, paused or resumed. App thread only, like the tick. */
+/* Force the next publish through, ignoring both savings: needed when the
+ * picture must change now (a game was loaded, paused or resumed). App thread
+ * only, like the tick. */
 static void vmu_compose(VmuApp* app) {
     if(app->has_game) {
         vmu_screen_render(app->core, app->frames[app->back], &app->frame_on);
+        memcpy(app->shown, app->frames[app->back], VMU_FRAME_BYTES);
+        app->shown_valid = true;
+        app->drawn_at_ms = furi_get_tick();
         app->front = app->back;
         app->back ^= 1;
     } else {
         app->frame_on = false;
+        app->shown_valid = false;
     }
 }
 

@@ -34,8 +34,9 @@ screen PNG *ARGS:
     uv run python tools/screen.py {{PNG}} {{ARGS}}
 
 # Capture the screen once and decode that same frame (no drift).
+# Single-width with doubled rows: a 256-wide dump wraps in most terminals.
 look *ARGS:
-    uv run python tools/look.py --auto --wide {{ARGS}}
+    uv run python tools/look.py --auto --double {{ARGS}}
 
 # Stream the device's log over USB, surviving the reboot a crash causes.
 #

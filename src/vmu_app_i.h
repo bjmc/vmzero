@@ -37,6 +37,18 @@
 /* A stall is not VMU time: upstream clamps the per-frame step to 50 ms. */
 #define VMU_MAX_STEP_US 50000u
 
+/* Ceiling on how often the picture is pushed to the panel.
+ *
+ * The core is stepped at VMU_FRAME_US (60 Hz) regardless; this only limits the
+ * redraws. Every redraw ships the panel's whole 1 KiB framebuffer, so 60/s
+ * would mean ~60 KiB/s, more than the display link can carry -- the surplus
+ * shows as flicker rather than as extra frames. 20 Hz is smooth for these
+ * games while leaving the link idle 2/3 of the time. Redraws are also skipped
+ * entirely when the composed frame matches what is already on screen, so a
+ * static picture costs nothing. */
+#define VMU_DRAW_HZ 20u
+#define VMU_DRAW_MIN_MS (1000u / VMU_DRAW_HZ)
+
 /* How long Back must be held on the emulator to leave the app.
  *
  * The firmware's own Long fires at INPUT_LONG_PRESS_COUNTS * INPUT_PRESS_TICKS
@@ -88,6 +100,17 @@ typedef struct {
     uint8_t back; /* buffer the app thread composes into */
     uint8_t front; /* buffer the GUI thread blits (published) */
     bool frame_on;
+
+    /* Pacing. The panel is not a video display: it holds 1 KiB of framebuffer
+     * and every redraw ships the whole thing, so asking for one per VMU frame
+     * (60/s) costs ~60 KiB/s of display traffic the link cannot sustain, and
+     * it shows as flicker. Worse, a static screen (a paused game, "Game Over")
+     * is redrawn over and over for pixels that did not change. So the core
+     * still steps at 60 Hz, but the picture is only pushed when it differs,
+     * and never faster than VMU_DRAW_HZ. */
+    uint32_t drawn_at_ms; /* when the panel was last pushed, for the pacing */
+    uint8_t shown[VMU_FRAME_BYTES]; /* what is currently on the panel */
+    bool shown_valid;
 
     /* Three states over one view, so Welcome and Paused are the same screen:
      *
