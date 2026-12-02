@@ -68,6 +68,11 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
         return;
     }
 
+    /* The game put the VMU to sleep: the panel is dark, as on the hardware.
+     * Deliberately no text here -- the point of the sleep is a dark screen,
+     * and the backlight is off too, so anything drawn would be unreadable. */
+    if(status && status->asleep) return;
+
     canvas_draw_xbm(canvas, (128 - VMU_FRAME_W) / 2, 0, VMU_FRAME_W, VMU_FRAME_H, image);
 
     /* A paused game is fully covered by the pause panel: it names the game and

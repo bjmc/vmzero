@@ -24,6 +24,7 @@ def main():
     ap.add_argument("--out", default="scratch/look.png", help="where to save the PNG")
     ap.add_argument("--crop", metavar="X0,Y0,X1,Y1", help="region to print")
     ap.add_argument("--wide", action="store_true", help="two chars per pixel (square pixels)")
+    ap.add_argument("--double", action="store_true", help="repeat each row for square pixels")
     ap.add_argument(
         "--auto",
         action="store_true",
@@ -46,7 +47,7 @@ def main():
     else:
         x0, y0, x1, y1 = 0, 0, 128, 64
 
-    render(mask, x0, y0, x1, y1, args.wide, False)
+    render(mask, x0, y0, x1, y1, args.wide, args.double)
 
     lit = sum(sum(row) for row in mask)
     sys.stdout.flush()

@@ -1118,6 +1118,11 @@ int vmu_core_screen_on(const VmuCore *c)
     return R(VCCR) >> 7;
 }
 
+int vmu_core_halted(const VmuCore *c)
+{
+    return R(PCON) & 1;
+}
+
 int vmu_core_tone(const VmuCore *c, unsigned *period, unsigned *inv_pulse)
 {
     if (!c->bz_active) return 0;

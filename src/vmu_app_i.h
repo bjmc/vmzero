@@ -52,7 +52,7 @@
 /* How long Back must be held on the emulator to leave the app.
  *
  * The firmware's own Long fires at INPUT_LONG_PRESS_COUNTS * INPUT_PRESS_TICKS
- * = 2 * 150 ms, which is far too short to tell "the game is holding B" from
+ * = 2 * 150 ms, which is far too short to tell "the game is holding A" from
  * "the player wants the menu". One second separates the two comfortably, and
  * matches the hold the Flipper's own Power menu uses. */
 #define VMU_HOLD_BACK_MS 1000u
@@ -112,6 +112,14 @@ typedef struct {
     uint8_t shown[VMU_FRAME_BYTES]; /* what is currently on the panel */
     bool shown_valid;
 
+    /* The VMU's own sleep: the game halted the CPU (PCON bit 0) and is waiting
+     * for a button. A real VMU goes dark and the card's battery saving is the
+     * whole point of it, so the panel is blanked and the backlight turned off
+     * rather than kept lit on a stale picture. Released -- the CPU resumes and
+     * the picture comes back -- as soon as any button is pressed, which is how
+     * the hardware wakes too. */
+    bool asleep;
+
     /* Three states over one view, so Welcome and Paused are the same screen:
      *
      *   has_game == false          welcome  -- no .vms chosen yet
@@ -122,8 +130,9 @@ typedef struct {
     bool in_browser; /* the picker is the front view; suppress the hold gesture */
 
     /* Back is the emulator's own button, not a host shortcut: a tap is the
-     * VMU's B, which games use. Holding it (VMU_HOLD_BACK_MS) is the only way
-     * to reach the app's own controls. */
+     * VMU's A, which games are played with. Holding it (VMU_HOLD_BACK_MS) is
+     * the only way to reach the app's own controls, and is the Flipper's usual
+     * idiom for exactly that. */
     uint32_t back_held_us;
     bool hold_fired; /* this hold already moved up a level; wait for the release */
     /* Only one exit request may ever be in flight. The hold fires once per

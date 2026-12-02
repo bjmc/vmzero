@@ -20,37 +20,62 @@
  */
 #include "vmu_app_i.h"
 
+#include <furi_hal.h>
 #include <string.h>
 
 #define TAG "VmuEmu"
 
 /* ---- the run loop ------------------------------------------------------- */
 
-/* The Flipper's buttons are active low: the firmware's input service declares
- * every one `.inverted = true` and reads `gpio ^ inverted`
- * (applications/services/input/input.c), so 1 means *not* pressed. */
+/* The Flipper's buttons are active low, with one exception: the firmware's
+ * input service declares all of them `.inverted = true` and reads
+ * `gpio ^ inverted` (applications/services/input/input.c) -- except OK, which
+ * is `.inverted = false`. The OK pin idles at 0 and reads 1 while pressed, so
+ * inverting it reports A as permanently held, which several games respond to
+ * by waiting for release before they ever draw (Breakout, SpaceInvaders). */
 static bool vmu_button_pressed(const GpioPin* pin) {
     return !furi_hal_gpio_read(pin);
 }
 
-/* D-pad and OK map naturally. Back is the VMU's B, so the emulator keeps all
- * six VMU inputs on four keys; the host's own controls are reached by holding
- * Back, which vmu_tick() watches for. B, MODE and SLEEP would otherwise be
- * unreachable. */
+static bool vmu_button_ok_pressed(void) {
+    return furi_hal_gpio_read(&gpio_button_ok);
+}
+
+/* Back is the VMU's A and OK is its B.
+ *
+ * A is the button games are played with, and OK sits in the middle of the
+ * d-pad: pressing it while steering means moving a thumb off the d-pad, which
+ * is the wrong place for the primary button. Back is on the edge of the case
+ * and falls under the left thumb.
+ *
+ * The host's own gesture stays on Back (holding it opens the menu), because
+ * that is the Flipper's idiom and the gesture is a command to the emulator
+ * rather than to the game. So Back is the host's while it is being held for
+ * that gesture, and the game's A the rest of the time. OK is gated by nothing:
+ * unhandled OK reaches no dispatcher behaviour, so the game may always see B. */
 static unsigned vmu_buttons(const VmuApp* app) {
     unsigned bits = 0;
     if(vmu_button_pressed(&gpio_button_up)) bits |= VMU_BTN_UP;
     if(vmu_button_pressed(&gpio_button_down)) bits |= VMU_BTN_DOWN;
     if(vmu_button_pressed(&gpio_button_left)) bits |= VMU_BTN_LEFT;
     if(vmu_button_pressed(&gpio_button_right)) bits |= VMU_BTN_RIGHT;
-    if(vmu_button_pressed(&gpio_button_ok)) bits |= VMU_BTN_A;
-    /* While the host is using Back, the game must not also see it as B. */
-    if(!app->hold_fired && vmu_button_pressed(&gpio_button_back)) bits |= VMU_BTN_B;
+    if(vmu_button_ok_pressed()) bits |= VMU_BTN_B;
+    if(!app->hold_fired && vmu_button_pressed(&gpio_button_back)) bits |= VMU_BTN_A;
     return bits;
 }
 
 static bool vmu_load_game(VmuApp* app, const char* path);
 static void vmu_publish(VmuApp* app, uint32_t now_ms);
+
+/* Leaving a game -- paused, unloaded, or woken out of the VMU's sleep -- must
+ * always restore the backlight: the sleep darkened it, and a dark Flipper with
+ * a visible screen looks broken. */
+static void vmu_leave_sleep(VmuApp* app) {
+    if(!app->asleep) return;
+    app->asleep = false;
+    furi_hal_light_set(LightBacklight, 0xff);
+    app->shown_valid = false; /* force a repaint of whatever comes next */
+}
 
 /* Back held for VMU_HOLD_BACK_MS moves up one level:
  *
@@ -61,6 +86,7 @@ static void vmu_publish(VmuApp* app, uint32_t now_ms);
  * Holding longer than that must not skip levels, so the hop happens once per
  * press and `hold_fired` blocks the rest until Back is released. */
 static void vmu_hold_back(VmuApp* app) {
+    vmu_leave_sleep(app);
     if(app->has_game && app->running) {
         app->running = false;
         app->status.paused = true;
@@ -84,6 +110,7 @@ static void vmu_hold_back(VmuApp* app) {
 static void vmu_start_pending_load(VmuApp* app) {
     if(!app->load_pending) return;
     app->load_pending = false;
+    vmu_leave_sleep(app);
     app->has_game = vmu_load_game(app, app->path);
     app->running = app->has_game;
     app->status.paused = false;
@@ -105,8 +132,15 @@ static void vmu_tick(void* context) {
      * is running, so the menu is reachable from a paused screen too.
      *
      * Not while the picker is in front: holding Back there is how you navigate
-     * up, and it also reaches vmu_emulator_input() as the game's B, which would
-     * leave B stuck down if the gesture fired halfway through. */
+     * up, and the gesture would also swallow the game's A mid-press. A game is
+     * never running while the picker is, so nothing is lost by skipping it.
+     *
+     * Back is the game's A during play, so the gesture has to take the key away
+     * from the game while it is being held: `hold_fired` stops vmu_buttons()
+     * reporting A, which is what keeps a long A press from being both a jump in
+     * the game and a jump out of it. The A already reported on the frames before
+     * the threshold stands, exactly as a real button held on the hardware would
+     * until the host decides it was a gesture. */
     if(!app->in_browser && vmu_button_pressed(&gpio_button_back)) {
         app->back_held_us += VMU_FRAME_US;
         if(!app->hold_fired && app->back_held_us >= VMU_HOLD_BACK_MS * 1000u) {
@@ -120,10 +154,37 @@ static void vmu_tick(void* context) {
 
     if(!app->has_game || !app->running) return;
 
+    /* Waking is the game's own business: a port interrupt clears HALT inside
+     * vmu_core_run(), so simply running again with the buttons pressed is what
+     * the hardware does. Checked before sleeping so a press that arrives on the
+     * same tick is not swallowed. */
+    unsigned buttons = vmu_buttons(app);
+    if(app->asleep && buttons) vmu_leave_sleep(app);
+
     /* VMU time follows real time, clamped, as upstream's front end does: a
      * slow frame stretches VMU time rather than speeding the game up. */
-    vmu_core_set_buttons(app->core, vmu_buttons(app));
+    vmu_core_set_buttons(app->core, buttons);
     vmu_core_run(app->core, VMU_FRAME_US);
+
+    /* The game halted the CPU and is waiting for a button. Stop stepping and
+     * blank the panel: that is what the hardware does, and it is the point of
+     * the sleep. Any button above wakes it. */
+    if(!app->asleep && vmu_core_halted(app->core)) {
+        app->asleep = true;
+        /* Backlight off first, then blank the picture, so the panel is never
+         * left lit on a cleared white frame. */
+        furi_hal_light_set(LightBacklight, 0x00);
+        /* Blank what is shown, not the game's last frame: vmu_compose() would
+         * copy the live picture back into `shown`. */
+        memset(app->shown, 0, VMU_FRAME_BYTES);
+        app->shown_valid = true;
+        app->frame_on = true;
+        memset(app->frames[app->front], 0, VMU_FRAME_BYTES);
+        view_commit_model(app->emulator_view, true);
+        return;
+    }
+    if(app->asleep) return;
+
     vmu_publish(app, furi_get_tick());
 }
 
@@ -199,6 +260,7 @@ static void vmu_emulator_draw(Canvas* canvas, void* model) {
     VmuApp* app = *(VmuApp**)model;
 
     app->status.message = app->has_game ? NULL : app->message;
+    app->status.asleep = app->asleep;
     vmu_screen_blit(
         canvas, app->has_game ? app->frames[app->front] : NULL, app->frame_on, &app->status);
 }
@@ -209,6 +271,16 @@ static void vmu_emulator_draw(Canvas* canvas, void* model) {
  * so the dispatcher's Back navigation cannot take the player out of a game. */
 static bool vmu_emulator_input(InputEvent* event, void* context) {
     VmuApp* app = context;
+
+    /* Back is the game's A while a game is playing, so the host's Back must not
+     * act on it as well. An unconsumed Back reaches the dispatcher's navigation
+     * callback, which shows the welcome screen and therefore repaints the whole
+     * panel -- once per A press, and A is most presses in a game.
+     *
+     * Consuming it costs nothing: the hold gesture in vmu_tick() reads the pin
+     * directly rather than this event, so the menu is still reachable, and so
+     * is waking a sleeping game, which also reads the pins. */
+    if(event->key == InputKeyBack && app->has_game && app->running) return true;
 
     if(event->type != InputTypeShort) return false;
     if(event->key != InputKeyOk) return false;
@@ -349,6 +421,7 @@ int32_t vmu_emulator_app(void* p) {
     snprintf(app->message, sizeof(app->message), "OK: pick a .vms");
     app->status.title = NULL;
     app->status.paused = false;
+    app->status.asleep = false;
     view_dispatcher_switch_to_view(app->dispatcher, VmuViewEmulator);
     view_dispatcher_run(app->dispatcher);
 
@@ -359,6 +432,10 @@ int32_t vmu_emulator_app(void* p) {
     file_browser_free(app->browser);
     furi_string_free(app->browser_path);
     view_dispatcher_free(app->dispatcher);
+
+    /* The game may have left the backlight dark when it slept; never hand the
+     * Flipper back to the desktop with a lit screen and no light. */
+    furi_hal_light_set(LightBacklight, 0xff);
 
     vmu_core_destroy(app->core);
     furi_record_close(RECORD_GUI);
