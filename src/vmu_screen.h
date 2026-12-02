@@ -17,6 +17,7 @@
 typedef struct {
     const char* title; /* the game's file name, top left */
     const char* message; /* shown when there is no game */
+    bool paused; /* a game is loaded but the emulator is stopped */
     unsigned fps;
 } VmuStatus;
 

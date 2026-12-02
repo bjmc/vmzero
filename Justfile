@@ -27,6 +27,27 @@ lint:
 patch-mcp:
     uv run python tools/patch_mcp.py
 
+# Decode a saved screenshot to 1:1 ASCII (lossless: the panel is 128x64 mono).
+# Always decode the SAVED file -- asking the device again returns a *different*
+# frame, and a running game repaints at 60 Hz, so the picture will not match.
+screen PNG *ARGS:
+    uv run python tools/screen.py {{PNG}} {{ARGS}}
+
+# Capture the screen once and decode that same frame (no drift).
+look *ARGS:
+    uv run python tools/look.py --auto --wide {{ARGS}}
+
+# Stream the device's log over USB, surviving the reboot a crash causes.
+#
+# Attaching a terminal alone shows the CLI, not the log: logs reach USB only
+# while the CLI's `log` command runs (it is what registers the handler). So we
+# send `log info` (or `just logs LEVEL`) on every attach, and reattach because a
+# crash re-enumerates the port under a new name.
+#
+# Ctrl+C quits. Output is echoed and appended to scratch/crash.txt.
+logs LEVEL="info":
+    uv run python tools/logwatch.py {{LEVEL}}
+
 # Shallow-clone upstream PSP2DC into scratch/upstream for reference
 upstream *ARGS:
     git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream

@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.15"
 dependencies = [
     "flipper-zero-mcp",
+    "pillow>=13.0.0",
     "ufbt>=0.2.6",
 ]
 
