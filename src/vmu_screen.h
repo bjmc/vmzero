@@ -30,8 +30,9 @@ void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on);
 
 /*
  * Draw a composed frame. This is the playing screen only: the LCD, centred,
- * with nothing else, because canvas text is not transparent and a title or a
- * message drawn over the picture punches a hole in it.
+ * with the letterbox margins dithered so the play area's edge is visible.
+ * Deliberately no text -- canvas text is not transparent, so a title or a
+ * message drawn over the picture would punch a hole in it.
  */
 void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuStatus* status);
 

@@ -24,6 +24,46 @@
 #define VMU_H 32
 #define SCALE 2
 
+/* The letterbox margins, either side of the 96px-wide picture. */
+#define VMU_SIDE_W (128 - VMU_FRAME_W) / 2
+
+/*
+ * Each letterbox sidebar, filled with a 1px checkerboard rather than left white.
+ *
+ * Several games draw a play field whose edge is a thin dark line on a dark
+ * background, and against a white margin that edge simply disappears: the eye
+ * reads the bright white as "nothing here" and the boundary of the play area is
+ * lost. A 50%-grey dither reads as a distinct, static surface instead -- flat
+ * enough not to compete with the game, but unmistakably outside it.
+ *
+ * The tile is VMU_SIDE_W x 64: the full height, because a checkerboard has to
+ * stay in phase from row to row, and the full width of one sidebar because the
+ * two are identical. If the margins were not symmetric the right sidebar would
+ * need its own tile -- an odd offset flips the checker's phase, which is why
+ * this is generated rather than drawn as two copies of one narrow strip.
+ *
+ * 1px period on purpose. The picture beside it is 2x, so every game pixel is a
+ * 2x2 block: a 2px checker would match that granularity and the two would
+ * eye-mix into one field. At 1px the sidebars read as a finer texture than the
+ * game, which keeps the boundary obvious. A flat 50% dither also cannot be
+ * mistaken for part of the picture, since no game pixel is ever that fine.
+ *
+ * LSB-first within each byte, as canvas_draw_xbm() expects.
+ */
+static const uint8_t vmu_margin_tile[] = {
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+    0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa, 0x55, 0x55, 0xaa, 0xaa,
+};
+_Static_assert(
+    sizeof(vmu_margin_tile) == (VMU_SIDE_W / 8) * VMU_FRAME_H,
+    "margin tile must be exactly one sidebar at one byte per 8 pixels");
+
 void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on) {
     furi_assert(core);
     furi_assert(out);
@@ -65,6 +105,19 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
      * Deliberately no text here -- the point of the sleep is a dark screen,
      * and the backlight is off too, so anything drawn would be unreadable. */
     if(status && status->asleep) return;
+
+    /* Margins are skipped while asleep, along with the picture: a sleeping game
+     * is a dark panel, and a bright dither around a blank LCD would look like a
+     * failed redraw rather than a sleeping VMU.
+     *
+     * They live here, in the blit, rather than in vmu_screen_render(): the
+     * sidebars are a Flipper decoration, so the composed frame stays exactly the
+     * VMU's own 96x64 picture and nothing about the LCD's contents depends on
+     * how the host chooses to frame it. */
+    if(!(status && status->asleep)) {
+        canvas_draw_xbm(canvas, 0, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_tile);
+        canvas_draw_xbm(canvas, 128 - VMU_SIDE_W, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_tile);
+    }
 
     canvas_draw_xbm(canvas, (128 - VMU_FRAME_W) / 2, 0, VMU_FRAME_W, VMU_FRAME_H, image);
 }
