@@ -12,6 +12,7 @@
 
 #include "vmu_core.h"
 #include "vmu_screen.h"
+#include "vmu_splash.h"
 
 /* How much card a game gets: the BIOS's own maximum game size (128 blocks),
  * which also holds every save the games in vmu_pack make -- the emulated BIOS
@@ -67,12 +68,38 @@
 #define VMU_APPS_PATH "/ext/apps_data/vmu"
 #define VMU_EXTENSION ".vms"
 
-/* The three screens: the menu, the picker, and the game. */
+/* The four screens: the menu, the picker, the game, and the splash. The splash
+ * is the one shown at launch; the rest are listed in the order the player meets
+ * them, which is also the order their views are torn down. */
 enum {
     VmuViewMenu,
     VmuViewBrowser,
     VmuViewEmulator,
+    VmuViewSplash,
 };
+
+/* How long the splash takes to draw itself in.
+ *
+ * One second: long enough to read as an animation rather than a flicker, short
+ * enough that it is not in the way of starting a game. Any press ends it early
+ * regardless. */
+#define VMU_SPLASH_US 1000000u
+
+/* How many redraws the reveal is cut into.
+ *
+ * The app ticks at VMU_FRAME_US (16.7 ms), so this is the animation's real frame
+ * rate -- it cannot exceed the tick, and 60 steps lands on 1 s at exactly 60 Hz.
+ * Kept separate from VMU_FRAME_US because the splash is a host animation, not
+ * emulated time, and must not speed up or slow down with the emulator. */
+#define VMU_SPLASH_STEPS 60u
+
+/* VMU_SPLASH_US and VMU_SPLASH_STEPS are the same duration expressed two ways;
+ * if one is changed without the other the animation silently runs at the wrong
+ * speed, so tie them together. Rounded, because 1 s is not a whole number of
+ * 16.667 ms ticks (it is 59.99). */
+_Static_assert(
+    (VMU_SPLASH_US + VMU_FRAME_US / 2) / (VMU_FRAME_US) == (VMU_SPLASH_STEPS),
+    "VMU_SPLASH_STEPS must be VMU_SPLASH_US / VMU_FRAME_US");
 
 /* The menu's options. The indices are the same in both menus -- there is one
  * menu view, refilled for the state it is shown in -- so a callback can switch
@@ -110,6 +137,15 @@ typedef struct {
 
     /* The game screen. */
     View* emulator_view;
+
+    /* The splash. It shows on launch and is gone for good after one press or
+     * when it finishes; `splash_done` means "never show it again", so the
+     * launch tick cannot restart it. `splash_step` is how far the spiral has
+     * been revealed -- a count, not a time, so the same code draws every frame
+     * whatever the tick rate. */
+    View* splash_view;
+    bool splash_done;
+    uint32_t splash_step;
 
     /* The core, and the picture of it the draw callback blits. Both are only
      * touched from the GUI thread (the run loop and the draw callback are the

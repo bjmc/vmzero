@@ -70,6 +70,7 @@ static unsigned vmu_buttons(const VmuApp* app) {
 static bool vmu_load_game(VmuApp* app, const char* path);
 static void vmu_publish(VmuApp* app, uint32_t now_ms);
 static void vmu_show_menu(VmuApp* app);
+static void vmu_splash_dismiss(VmuApp* app);
 static void vmu_menu_chosen(void* context, uint32_t index);
 
 /* Leaving a game -- to the menu, to another game, or woken out of the VMU's
@@ -128,6 +129,19 @@ static void vmu_start_pending_load(VmuApp* app) {
  * emulator: one frame of VMU time, and a redraw. */
 static void vmu_tick(void* context) {
     VmuApp* app = context;
+
+    /* The launch splash owns the screen until it is finished or dismissed.
+     * Driving it from here rather than from a timer of its own means it shares
+     * the one redraw path every other screen uses, and it costs one comparison
+     * per tick once it is over. */
+    if(!app->splash_done) {
+        app->splash_step++;
+        if(app->splash_step >= VMU_SPLASH_STEPS) {
+            vmu_splash_dismiss(app);
+            return;
+        }
+        view_commit_model(app->splash_view, true);
+    }
 
     vmu_start_pending_load(app);
 
@@ -299,6 +313,15 @@ static void vmu_show_menu(VmuApp* app) {
     view_dispatcher_switch_to_view(app->dispatcher, VmuViewMenu);
 }
 
+/* The splash is over: it was watched to the end, or dismissed by a press. It
+ * does not come back -- this is a launch screen, not a screen saver -- so the
+ * flag stays set and the tick stops looking at it. */
+static void vmu_splash_dismiss(VmuApp* app) {
+    app->splash_done = true;
+    app->splash_step = VMU_SPLASH_STEPS;
+    vmu_show_menu(app);
+}
+
 /* An option was chosen. */
 static void vmu_menu_chosen(void* context, uint32_t index) {
     VmuApp* app = context;
@@ -340,6 +363,29 @@ static bool vmu_navigation_event(void* context) {
     } else {
         vmu_request_exit(app);
     }
+    return true;
+}
+
+/* ---- the splash --------------------------------------------------------- */
+
+/* The splash draw callback gets a model like the emulator's, because a View's
+ * draw callback is handed its model and there is no way to reach the View (and
+ * so its context) from the Canvas. */
+static void vmu_splash_view_draw(Canvas* canvas, void* model) {
+    VmuApp* app = *(VmuApp**)model;
+    vmu_splash_draw(canvas, app->splash_step, VMU_SPLASH_STEPS);
+}
+
+/* Any press ends the splash: the player has asked for the app, not for the
+ * animation, and making them wait out a second for a title is the sort of thing
+ * a splash screen is disliked for. Consumed rather than passed on, so the press
+ * that dismisses the splash does not also act on the menu underneath. */
+static bool vmu_splash_view_input(InputEvent* event, void* context) {
+    VmuApp* app = context;
+    if(event->type != InputTypePress && event->type != InputTypeShort &&
+       event->type != InputTypeLong)
+        return false;
+    vmu_splash_dismiss(app);
     return true;
 }
 
@@ -484,6 +530,14 @@ int32_t vmzero_app(void* p) {
     view_set_input_callback(app->emulator_view, vmzero_input);
     view_dispatcher_add_view(app->dispatcher, VmuViewEmulator, app->emulator_view);
 
+    app->splash_view = view_alloc();
+    view_allocate_model(app->splash_view, ViewModelTypeLockFree, sizeof(VmuApp*));
+    *(VmuApp**)view_get_model(app->splash_view) = app;
+    view_set_context(app->splash_view, app);
+    view_set_draw_callback(app->splash_view, vmu_splash_view_draw);
+    view_set_input_callback(app->splash_view, vmu_splash_view_input);
+    view_dispatcher_add_view(app->dispatcher, VmuViewSplash, app->splash_view);
+
     /* The menu. Items are added by vmu_menu_refill(), which knows both menus.
      * Only the dispatcher-level navigation callback is ours here: the submenu's
      * own input callback and context must be left alone, or D-pad and OK stop
@@ -494,12 +548,15 @@ int32_t vmzero_app(void* p) {
 
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
-    /* The menu first, not a file list: starting the app should not drop the
-     * player into the picker. "Select a game..." opens it. */
+    /* The splash first: the app's one drawing of itself. The menu is built when
+     * the splash ends, not here, so nothing is refilled twice. */
     app->status.asleep = false;
-    vmu_show_menu(app);
+    app->splash_step = 0;
+    view_dispatcher_switch_to_view(app->dispatcher, VmuViewSplash);
     view_dispatcher_run(app->dispatcher);
 
+    view_dispatcher_remove_view(app->dispatcher, VmuViewSplash);
+    view_free(app->splash_view);
     view_dispatcher_remove_view(app->dispatcher, VmuViewMenu);
     view_dispatcher_remove_view(app->dispatcher, VmuViewEmulator);
     view_free(app->emulator_view);
