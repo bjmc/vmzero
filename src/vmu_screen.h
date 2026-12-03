@@ -13,13 +13,13 @@
 /*
  * What the screen's decorations show. The VMU itself draws nothing but the
  * LCD; these are the Flipper's.
+ *
+ * There is no "paused" and no message here: paused and "no game" are both the
+ * menu now, and the menu is its own view (see VmuMenu in vmzero_i.h). What is
+ * left is only what the LCD itself can be.
  */
 typedef struct {
-    const char* title; /* the game's file name, top left */
-    const char* message; /* shown when there is no game */
-    bool paused; /* a game is loaded but the emulator is stopped */
     bool asleep; /* the game halted the CPU: blank the panel, like the hardware */
-    unsigned fps;
 } VmuStatus;
 
 /*
@@ -28,8 +28,12 @@ typedef struct {
  */
 void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on);
 
-/* Draw a composed frame, centred, with an optional overlay. */
+/*
+ * Draw a composed frame. This is the playing screen only: the LCD, centred,
+ * with nothing else, because canvas text is not transparent and a title or a
+ * message drawn over the picture punches a hole in it.
+ */
 void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuStatus* status);
 
-/* Draw straight from a core (used by the host-side checks and as a fallback). */
+/* Draw straight from a core (used by the host-side checks, not by the app). */
 void vmu_screen_draw(Canvas* canvas, const VmuCore* core, const VmuStatus* status);

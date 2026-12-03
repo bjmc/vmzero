@@ -6,6 +6,7 @@
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
 #include <gui/modules/file_browser.h>
+#include <gui/modules/submenu.h>
 #include <input/input.h>
 #include <storage/storage.h>
 
@@ -49,24 +50,39 @@
 #define VMU_DRAW_HZ 20u
 #define VMU_DRAW_MIN_MS (1000u / VMU_DRAW_HZ)
 
-/* How long Back must be held on the emulator to reach the app's own controls.
+/* How long Back must be held during play to reach the menu.
  *
  * The firmware's own Long fires at INPUT_LONG_PRESS_COUNTS * INPUT_PRESS_TICKS
  * = 2 * 150 ms, which is far too short: Back is the VMU's A, so a long A press
  * in a game is ordinary play, not a request for the menu. Five seconds is long
  * enough that no game's A-hold is mistaken for the gesture, and still short
  * enough that holding the key deliberately feels like an action rather than a
- * wait. */
+ * wait.
+ *
+ * This applies to play only. On the menu Back is not A, so a plain tap leaves
+ * straight away (see VmuMenu). */
 #define VMU_HOLD_BACK_MS 5000u
 
 /* Games live here on the SD card; the browser starts here too. */
 #define VMU_APPS_PATH "/ext/apps_data/vmu"
 #define VMU_EXTENSION ".vms"
 
-/* The two screens: pick a game, then play it. */
+/* The three screens: the menu, the picker, and the game. */
 enum {
+    VmuViewMenu,
     VmuViewBrowser,
     VmuViewEmulator,
+};
+
+/* The menu's options. The indices are the same in both menus -- there is one
+ * menu view, refilled for the state it is shown in -- so a callback can switch
+ * on the index without knowing which menu it came from.
+ *
+ * The first option always resumes or picks, so OK means "play" on both. */
+enum {
+    VmuMenuPlay, /* resume the loaded game, or pick one if none is loaded */
+    VmuMenuOther, /* pick a different game; only while a game is loaded */
+    VmuMenuExit,
 };
 
 /* Sent through the dispatcher from the GUI thread, handled on the GUI
@@ -80,11 +96,19 @@ typedef struct {
     ViewDispatcher* dispatcher;
     Storage* storage;
 
-    /* The browser writes the chosen path here, then calls our callback,
+    /* The picker. It writes the chosen path here, then calls our callback,
      * which only sets a flag: the run loop does the reading. */
     FileBrowser* browser;
     FuriString* browser_path;
 
+    /* The menu, and the view it lives in. One view for both menus: with no game
+     * loaded it offers "select a game" and "exit", and with a game loaded it
+     * offers "resume", "select a different game" and "exit". Which one is
+     * showing is `has_game`, so the two cannot drift apart. */
+    Submenu* menu;
+    View* menu_view;
+
+    /* The game screen. */
     View* emulator_view;
 
     /* The core, and the picture of it the draw callback blits. Both are only
@@ -106,10 +130,10 @@ typedef struct {
     /* Pacing. The panel is not a video display: it holds 1 KiB of framebuffer
      * and every redraw ships the whole thing, so asking for one per VMU frame
      * (60/s) costs ~60 KiB/s of display traffic the link cannot sustain, and
-     * it shows as flicker. Worse, a static screen (a paused game, "Game Over")
-     * is redrawn over and over for pixels that did not change. So the core
-     * still steps at 60 Hz, but the picture is only pushed when it differs,
-     * and never faster than VMU_DRAW_HZ. */
+     * it shows as flicker. Worse, a static screen (a "Game Over") is redrawn
+     * over and over for pixels that did not change. So the core still steps at
+     * 60 Hz, but the picture is only pushed when it differs, and never faster
+     * than VMU_DRAW_HZ. */
     uint32_t drawn_at_ms; /* when the panel was last pushed, for the pacing */
     uint8_t shown[VMU_FRAME_BYTES]; /* what is currently on the panel */
     bool shown_valid;
@@ -122,19 +146,19 @@ typedef struct {
      * the hardware wakes too. */
     bool asleep;
 
-    /* Three states over one view, so Welcome and Paused are the same screen:
+    /* Two states, because "no game" and "paused" are the same screen now: the
+     * menu, whose contents depend on whether a game is loaded.
      *
-     *   has_game == false          welcome  -- no .vms chosen yet
-     *   has_game && !running       paused   -- loaded, emulator stopped
-     *   has_game &&  running       playing  -- emulator stepping
+     *   !running           menu    -- `has_game` picks which menu
+     *    running           playing -- emulator stepping
      */
     bool running;
     bool in_browser; /* the picker is the front view; suppress the hold gesture */
 
-    /* Back is the emulator's own button, not a host shortcut: a tap is the
-     * VMU's A, which games are played with. Holding it (VMU_HOLD_BACK_MS) is
-     * the only way to reach the app's own controls, and is the Flipper's usual
-     * idiom for exactly that. */
+    /* Back is the emulator's own button during play, not a host shortcut: a tap
+     * is the VMU's A. Holding it (VMU_HOLD_BACK_MS) is then the only way to
+     * reach the menu. On the menu itself Back is the host's, and leaves on a
+     * plain tap. */
     uint32_t back_held_us;
     bool hold_fired; /* this hold already moved up a level; wait for the release */
     /* Only one exit request may ever be in flight. The hold fires once per
@@ -145,8 +169,7 @@ typedef struct {
     char path[128];
     bool has_game;
     bool load_pending; /* a chosen file still has to be read into the core */
-    bool no_games; /* the folder held no .vms, so the picker was skipped */
-    char message[96];
+    char message[96]; /* explains a failed load, under the menu's header */
 } VmuApp;
 
-int32_t vmu_emulator_app(void* p);
+int32_t vmzero_app(void* p);

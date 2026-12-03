@@ -1,6 +1,6 @@
 /*
- * The app: a ViewDispatcher with the SDK's file browser and the emulator
- * screen, driven from the dispatcher's tick callback.
+ * The app: a ViewDispatcher with three views -- a menu, the SDK's file browser,
+ * and the game -- driven from the dispatcher's tick callback.
  *
  * TWO threads, and the split matters:
  *
@@ -14,16 +14,19 @@
  * The tick is a real timer in the dispatcher's event loop, not the
  * low-priority "only if idle" tick, so it keeps its 60 Hz cadence.
  *
+ * The menu is one view for both of its states, and which state it is in follows
+ * from whether a game is loaded: see vmu_menu_refill().
+ *
  * The file browser is the SDK's `file_browser` view module rather than a
  * modal `dialog_file_browser_show()`: a modal dialog blocks this thread
  * entirely, which froze the emulator and made Back unreachable.
  */
-#include "vmu_app_i.h"
+#include "vmzero_i.h"
 
 #include <furi_hal.h>
 #include <string.h>
 
-#define TAG "VmuEmu"
+#define TAG "VMZero"
 
 /* ---- the run loop ------------------------------------------------------- */
 
@@ -66,10 +69,12 @@ static unsigned vmu_buttons(const VmuApp* app) {
 
 static bool vmu_load_game(VmuApp* app, const char* path);
 static void vmu_publish(VmuApp* app, uint32_t now_ms);
+static void vmu_show_menu(VmuApp* app);
+static void vmu_menu_chosen(void* context, uint32_t index);
 
-/* Leaving a game -- paused, unloaded, or woken out of the VMU's sleep -- must
- * always restore the backlight: the sleep darkened it, and a dark Flipper with
- * a visible screen looks broken. */
+/* Leaving a game -- to the menu, to another game, or woken out of the VMU's
+ * sleep -- must always restore the backlight: the sleep darkened it, and a dark
+ * Flipper with a visible screen looks broken. */
 static void vmu_leave_sleep(VmuApp* app) {
     if(!app->asleep) return;
     app->asleep = false;
@@ -77,32 +82,32 @@ static void vmu_leave_sleep(VmuApp* app) {
     app->shown_valid = false; /* force a repaint of whatever comes next */
 }
 
-/* Back held for VMU_HOLD_BACK_MS moves up one level:
- *
- *   playing -> paused    (game stays loaded: OK resumes it)
- *   paused  -> welcome   (game unloaded)
- *   welcome -> exit
- *
- * Holding longer than that must not skip levels, so the hop happens once per
- * press and `hold_fired` blocks the rest until Back is released. */
-static void vmu_hold_back(VmuApp* app) {
+/* Stop playing and show the menu. The game stays loaded, so the menu offers to
+ * resume it; `has_game` is what decides which menu is drawn. */
+static void vmu_stop_playing(VmuApp* app) {
     vmu_leave_sleep(app);
-    if(app->has_game && app->running) {
-        app->running = false;
-        app->status.paused = true;
-    } else if(app->has_game) {
-        app->running = false;
-        app->status.paused = false;
-        app->has_game = false;
-        app->status.title = NULL;
-        snprintf(app->message, sizeof(app->message), "OK: pick a .vms");
-    } else if(!app->exit_sent) {
-        /* Once only: view_dispatcher_send_custom_event() furi_checks the put,
-         * and the queue is not drained after stop. */
-        app->exit_sent = true;
-        view_dispatcher_send_custom_event(app->dispatcher, VmuEventExit);
-    }
-    view_commit_model(app->emulator_view, true);
+    app->running = false;
+    vmu_show_menu(app);
+}
+
+/* Exit once, and only once: view_dispatcher_send_custom_event() furi_checks the
+ * put, and the queue is not drained after stop, so a second request could block
+ * forever on a full queue. */
+static void vmu_request_exit(VmuApp* app) {
+    if(app->exit_sent) return;
+    app->exit_sent = true;
+    view_dispatcher_send_custom_event(app->dispatcher, VmuEventExit);
+}
+
+/* Back held for VMU_HOLD_BACK_MS while playing stops the game and shows the
+ * menu. It does nothing else: leaving the app is the menu's job, and the menu
+ * gets there with a tap, because Back is only the game's A while a game runs.
+ *
+ * Holding longer than that must not repeat, so the hop happens once per press
+ * and `hold_fired` blocks the rest until Back is released. */
+static void vmu_hold_back(VmuApp* app) {
+    if(!app->has_game || !app->running) return;
+    vmu_stop_playing(app);
 }
 
 /* A file picked in the browser is read here, on this thread, between frames:
@@ -113,10 +118,8 @@ static void vmu_start_pending_load(VmuApp* app) {
     vmu_leave_sleep(app);
     app->has_game = vmu_load_game(app, app->path);
     app->running = app->has_game;
-    app->status.paused = false;
-    /* vmu_load_game() explains a failure in app->message, and that text only
-     * shows while there is no game -- so leave it exactly as it set it. A load
-     * that worked must not inherit a stale error. */
+    /* vmu_load_game() explains a failure in app->message, which the menu shows
+     * under its header. A load that worked must not inherit a stale error. */
     if(app->has_game) app->message[0] = '\0';
     view_commit_model(app->emulator_view, true);
 }
@@ -128,24 +131,25 @@ static void vmu_tick(void* context) {
 
     vmu_start_pending_load(app);
 
-    /* Watch the host's own gesture: Back held. This runs whether or not a game
-     * is running, so the menu is reachable from a paused screen too.
+    /* Watch the host's own gesture: Back held while playing. Only while
+     * playing, because Back is the game's A and the gesture exists solely to
+     * tell a long A press from a request for the menu. On the menu Back belongs
+     * to the host and leaves on a tap (VmuMenu), so nothing is waiting on this
+     * there.
      *
-     * Not while the picker is in front: holding Back there is how you navigate
-     * up, and the gesture would also swallow the game's A mid-press. A game is
-     * never running while the picker is, so nothing is lost by skipping it.
-     *
-     * Back is the game's A during play, so the gesture has to take the key away
-     * from the game while it is being held: `hold_fired` stops vmu_buttons()
-     * reporting A, which is what keeps a long A press from being both a jump in
-     * the game and a jump out of it. The A already reported on the frames before
-     * the threshold stands, exactly as a real button held on the hardware would
-     * until the host decides it was a gesture.
+     * The gesture has to take the key away from the game while it is being
+     * held: `hold_fired` stops vmu_buttons() reporting A, which is what keeps a
+     * long A press from being both a jump in the game and a jump out of it. The
+     * A already reported on the frames before the threshold stands, exactly as
+     * a real button held on the hardware would until the host decides it was a
+     * gesture.
      *
      * Not while the game is asleep: the press that wakes it is the player asking
      * to play, so it must not also count towards the menu. Counting from the
      * next press is what keeps a long wake press from becoming a menu press. */
-    if(!app->in_browser && !app->asleep && vmu_button_pressed(&gpio_button_back)) {
+    bool watching =
+        app->has_game && app->running && !app->in_browser && !app->asleep;
+    if(watching && vmu_button_pressed(&gpio_button_back)) {
         app->back_held_us += VMU_FRAME_US;
         if(!app->hold_fired && app->back_held_us >= VMU_HOLD_BACK_MS * 1000u) {
             app->hold_fired = true;
@@ -228,29 +232,107 @@ static void vmu_publish(VmuApp* app, uint32_t now_ms) {
 }
 
 /* Force the next publish through, ignoring both savings: needed when the
- * picture must change now (a game was loaded, paused or resumed). App thread
- * only, like the tick. */
+ * picture must change now (a game was loaded or resumed). App thread only, like
+ * the tick. */
 static void vmu_compose(VmuApp* app) {
-    if(app->has_game) {
-        vmu_screen_render(app->core, app->frames[app->back], &app->frame_on);
-        memcpy(app->shown, app->frames[app->back], VMU_FRAME_BYTES);
-        app->shown_valid = true;
-        app->drawn_at_ms = furi_get_tick();
-        app->front = app->back;
-        app->back ^= 1;
-    } else {
-        app->frame_on = false;
-        app->shown_valid = false;
-    }
+    vmu_screen_render(app->core, app->frames[app->back], &app->frame_on);
+    memcpy(app->shown, app->frames[app->back], VMU_FRAME_BYTES);
+    app->shown_valid = true;
+    app->drawn_at_ms = furi_get_tick();
+    app->front = app->back;
+    app->back ^= 1;
 }
 
-/* Pause, resume or load: all three land on the emulator view with the model
- * redrawn, and all three must clear `in_browser`. */
+/* Show a game: the emulator view, with the picture composed now.
+ *
+ * Only ever called with a game loaded -- the menu owns the no-game and paused
+ * cases -- so there is no "no game" branch to get wrong. */
 static void vmu_show_emulator(VmuApp* app) {
     app->in_browser = false;
     view_dispatcher_switch_to_view(app->dispatcher, VmuViewEmulator);
     vmu_compose(app);
     view_commit_model(app->emulator_view, true);
+}
+
+/* ---- the menu ----------------------------------------------------------- */
+
+/* One view, two menus. Which one is drawn follows from `has_game`, and the
+ * option indices mean the same thing in both (VmuMenu in vmzero_i.h), so this
+ * is the only place that has to know the difference. */
+static void vmu_menu_refill(VmuApp* app) {
+    submenu_reset(app->menu);
+
+    if(app->has_game) {
+        /* The game's own name is the header: it is what the options act on. */
+        const char* name = strrchr(app->path, '/');
+        submenu_set_header(app->menu, name ? name + 1 : app->path);
+        submenu_add_item(app->menu, "Resume", VmuMenuPlay, vmu_menu_chosen, app);
+        submenu_add_item(
+            app->menu, "Select a different game...", VmuMenuOther, vmu_menu_chosen, app);
+    } else {
+        /* No game to name, so the header is the app's -- unless a load just
+         * failed, in which case the reason is worth more than the name. A
+         * failure leaves no game loaded, so this is the branch that has to
+         * show it. */
+        submenu_set_header(app->menu, app->message[0] ? app->message : "VMZero");
+        submenu_add_item(app->menu, "Select a game...", VmuMenuPlay, vmu_menu_chosen, app);
+    }
+    submenu_add_item(app->menu, "Exit", VmuMenuExit, vmu_menu_chosen, app);
+
+    /* The first option is the reason the menu was opened, so it starts there. */
+    submenu_set_selected_item(app->menu, VmuMenuPlay);
+}
+
+/* Show the menu. Which menu that is comes from `has_game`, so callers only have
+ * to stop or start playing and ask for this. */
+static void vmu_show_menu(VmuApp* app) {
+    app->in_browser = false;
+    vmu_menu_refill(app);
+    view_dispatcher_switch_to_view(app->dispatcher, VmuViewMenu);
+}
+
+/* An option was chosen. */
+static void vmu_menu_chosen(void* context, uint32_t index) {
+    VmuApp* app = context;
+
+    switch(index) {
+    case VmuMenuPlay:
+        if(app->has_game) {
+            /* Resume: the core was left exactly where the game stopped, so
+             * there is nothing to reload. */
+            app->running = true;
+            vmu_show_emulator(app);
+        } else {
+            view_dispatcher_switch_to_view(app->dispatcher, VmuViewBrowser);
+            app->in_browser = true;
+        }
+        break;
+    case VmuMenuOther:
+        view_dispatcher_switch_to_view(app->dispatcher, VmuViewBrowser);
+        app->in_browser = true;
+        break;
+    case VmuMenuExit:
+        vmu_request_exit(app);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Back on the menu leaves the app, and Back in the picker returns to the menu.
+ * Both arrive here: the submenu does not consume Back, so the dispatcher's
+ * navigation callback sees it.
+ *
+ * A plain tap is enough on the menu -- the menu is not a game, so Back is not
+ * competing with an A press and needs no hold. */
+static bool vmu_navigation_event(void* context) {
+    VmuApp* app = context;
+    if(app->in_browser) {
+        vmu_show_menu(app);
+    } else {
+        vmu_request_exit(app);
+    }
+    return true;
 }
 
 /* ---- the emulator view -------------------------------------------------- */
@@ -260,73 +342,52 @@ static void vmu_show_emulator(VmuApp* app) {
  *
  * This runs on the GUI thread, so it must not read app->core while the app
  * thread may be stepping it: it only blits the bytes vmu_tick() composed. */
-static void vmu_emulator_draw(Canvas* canvas, void* model) {
+static void vmzero_draw(Canvas* canvas, void* model) {
     VmuApp* app = *(VmuApp**)model;
 
-    app->status.message = app->has_game ? NULL : app->message;
     app->status.asleep = app->asleep;
-    vmu_screen_blit(
-        canvas, app->has_game ? app->frames[app->front] : NULL, app->frame_on, &app->status);
+    vmu_screen_blit(canvas, app->frames[app->front], app->frame_on, &app->status);
 }
 
 /* Only OK is an event, because it is the one emulator control that is not just
- * a button the game polls: Back is the game's B (read as GPIO in vmu_tick) and
+ * a button the game polls: Back is the game's A (read as GPIO in vmu_tick) and
  * holding it is the menu, also read in vmu_tick. Nothing here consumes Back,
  * so the dispatcher's Back navigation cannot take the player out of a game. */
-static bool vmu_emulator_input(InputEvent* event, void* context) {
+static bool vmzero_input(InputEvent* event, void* context) {
     VmuApp* app = context;
 
     /* Back is the game's A while a game is playing, so the host's Back must not
      * act on it as well. An unconsumed Back reaches the dispatcher's navigation
-     * callback, which shows the welcome screen and therefore repaints the whole
-     * panel -- once per A press, and A is most presses in a game.
+     * callback, which switches views and therefore repaints the whole panel --
+     * once per A press, and A is most presses in a game.
      *
      * Consuming it costs nothing: the hold gesture in vmu_tick() reads the pin
      * directly rather than this event, so the menu is still reachable, and so
      * is waking a sleeping game, which also reads the pins. */
-    if(event->key == InputKeyBack && app->has_game && app->running) return true;
+    if(event->key == InputKeyBack && app->running) return true;
 
-    if(event->type != InputTypeShort) return false;
-    if(event->key != InputKeyOk) return false;
-
-    /* Welcome: OK always opens the picker. Picking is the only way in, even
-     * when exactly one game is installed -- choosing for the player would
-     * leave no way to see that selection exists. */
-    if(!app->has_game) {
-        view_dispatcher_switch_to_view(app->dispatcher, VmuViewBrowser);
-        app->in_browser = true;
-        return true;
-    }
-    if(!app->running) {
-        app->running = true;
-        app->status.paused = false;
-        vmu_show_emulator(app);
-        return true;
-    }
-    /* Playing: OK is the VMU's A, which vmu_buttons() already reads as GPIO. */
+    /* Playing: OK is the VMU's B, which vmu_buttons() already reads as GPIO. */
     return false;
 }
 
 /* ---- picking a game ----------------------------------------------------- */
 
 /* On this thread, from the browser: record the path and let the tick load it,
- * so the SD read does not happen inside the browser's own event. */
+ * so the SD read does not happen inside the browser's own event. The emulator
+ * view is where the game will be, so switch to it now: it draws nothing useful
+ * for one frame, and the tick loads and composes straight after. */
 static void vmu_browser_chosen(void* context) {
     VmuApp* app = context;
     snprintf(app->path, sizeof(app->path), "%s", furi_string_get_cstr(app->browser_path));
     app->load_pending = true;
-    vmu_show_emulator(app);
+    app->in_browser = false;
+    view_dispatcher_switch_to_view(app->dispatcher, VmuViewEmulator);
 }
 
 /* Back in the browser (which does not consume it at its start folder) arrives
- * here as "navigate up": show the welcome screen rather than leaving, so there
- * is always one obvious way out from the top level. */
-static bool vmu_navigation_event(void* context) {
-    VmuApp* app = context;
-    vmu_show_emulator(app);
-    return true;
-}
-
+ * here as "navigate up": return to the menu rather than leaving, so the picker
+ * is never a dead end. The menu is refilled from `has_game`, so going back from
+ * the picker after a failed load still offers the right options. */
 static bool vmu_custom_event(void* context, uint32_t event) {
     VmuApp* app = context;
     if(event != VmuEventExit) return false;
@@ -343,7 +404,6 @@ static bool vmu_load_game(VmuApp* app, const char* path) {
     DateTime now;
     uint32_t want;
     size_t loaded;
-    const char* name;
 
     if(!storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
         storage_file_free(file);
@@ -365,15 +425,13 @@ static bool vmu_load_game(VmuApp* app, const char* path) {
     vmu_core_reset(app->core);
     vmu_core_set_datetime(
         app->core, now.year, now.month, now.day, now.hour, now.minute, now.second);
-    name = strrchr(path, '/');
-    app->status.title = name ? name + 1 : path;
     FURI_LOG_I(TAG, "loaded %s (%u of %u bytes)", path, (unsigned)loaded, (unsigned)want);
     return true;
 }
 
 /* ---- the app ------------------------------------------------------------ */
 
-int32_t vmu_emulator_app(void* p) {
+int32_t vmzero_app(void* p) {
     UNUSED(p);
     VmuApp* app = malloc(sizeof(VmuApp));
 
@@ -414,23 +472,30 @@ int32_t vmu_emulator_app(void* p) {
     view_allocate_model(app->emulator_view, ViewModelTypeLockFree, sizeof(VmuApp*));
     *(VmuApp**)view_get_model(app->emulator_view) = app;
     view_set_context(app->emulator_view, app);
-    view_set_draw_callback(app->emulator_view, vmu_emulator_draw);
-    view_set_input_callback(app->emulator_view, vmu_emulator_input);
+    view_set_draw_callback(app->emulator_view, vmzero_draw);
+    view_set_input_callback(app->emulator_view, vmzero_input);
     view_dispatcher_add_view(app->dispatcher, VmuViewEmulator, app->emulator_view);
+
+    /* The menu. Items are added by vmu_menu_refill(), which knows both menus.
+     * Only the dispatcher-level navigation callback is ours here: the submenu's
+     * own input callback and context must be left alone, or D-pad and OK stop
+     * working. */
+    app->menu = submenu_alloc();
+    app->menu_view = submenu_get_view(app->menu);
+    view_dispatcher_add_view(app->dispatcher, VmuViewMenu, app->menu_view);
 
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
-    /* A welcome screen first, not a file list: starting the app should not
-     * drop the player into the picker. OK opens it. */
-    snprintf(app->message, sizeof(app->message), "OK: pick a .vms");
-    app->status.title = NULL;
-    app->status.paused = false;
+    /* The menu first, not a file list: starting the app should not drop the
+     * player into the picker. "Select a game..." opens it. */
     app->status.asleep = false;
-    view_dispatcher_switch_to_view(app->dispatcher, VmuViewEmulator);
+    vmu_show_menu(app);
     view_dispatcher_run(app->dispatcher);
 
+    view_dispatcher_remove_view(app->dispatcher, VmuViewMenu);
     view_dispatcher_remove_view(app->dispatcher, VmuViewEmulator);
     view_free(app->emulator_view);
+    submenu_free(app->menu);
     view_dispatcher_remove_view(app->dispatcher, VmuViewBrowser);
     file_browser_stop(app->browser); /* frees the worker that start() allocated */
     file_browser_free(app->browser);

@@ -1,23 +1,23 @@
-# vmzero — a VMU emulator for Flipper Zero
+# VMZero — a VMU emulator for Flipper Zero
 
 A minimal Sega VMU (Dreamcast memory card) emulator for the Flipper Zero,
 built on the plain-C core from [`pleft/PSP2DC`](https://github.com/pleft/PSP2DC)
 (`psp/app/vmu_core.c`, derived from libevmu). The goal is *playable*, not
 cycle-accurate, inside the Flipper's tight RAM budget.
 
-Status: **Phase 2** — playable. The app picks a `.VMS` with the native file
-browser, loads it straight into a 64 KiB trimmed card, emulates the VMU at
-60 Hz, renders its 48x32 LCD at 2x, and maps the Flipper's buttons. Saves are
-not written back yet (see "Keeping saves possible").
+Status: **Phase 2** — playable. The app opens on a menu, picks a `.VMS` with
+the native file browser, loads it straight into a 64 KiB trimmed card, emulates
+the VMU at 60 Hz, renders its 48x32 LCD at 2x, and maps the Flipper's buttons.
+Saves are not written back yet (see "Keeping saves possible").
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `src/vmu_core.c`, `src/vmu_core.h` | Emulator core (upstream, plus the trimmed-flash change below) |
-| `src/vmu_emu.c` | The app: pick, load, run loop, input, exit |
+| `src/vmzero.c` | The app: menu, pick, load, run loop, input, exit |
 | `src/vmu_screen.c`, `src/vmu_screen.h` | VMU LCD -> canvas (2x, centred) |
-| `src/vmu_app_i.h` | App struct, frame step, paths |
+| `src/vmzero_i.h` | App struct, menu options, frame step, paths |
 | `src/cardfs.c`, `src/cardfs.h` | Vendored VMU filesystem (unmodified, libc-only; not yet used by the app) |
 | `application.fam` | FAP manifest; builds every `src/*.c` |
 | `tools/` | Host-side checks (see "Verifying") |
@@ -33,7 +33,7 @@ Dependencies are managed with `uv` (see `pyproject.toml`); `ufbt` builds the FAP
 ```sh
 uv sync                     # install ufbt + the flipper MCP server
 just patch-mcp              # make MCP-injected button presses reach the GUI
-just build                  # build dist/vmu_emulator.fap
+just build                  # build dist/vmzero.fap
 just launch                 # build, upload and start on a connected Flipper
 just check                  # verify every game in vmu_pack/ (see "Verifying")
 just clean                  # wipe dist/ and build/ (scratch/ is kept)
@@ -90,18 +90,40 @@ a game the `.VMS` bytes belong at block 0, so a bare `.VMS` loads directly. See
 /ext/apps_data/vmu/         <- put .vms games here (the app makes the folder)
 ```
 
-1. Launch **VMU Emulator** from the Archive.
-2. The native file browser opens, filtered to `.vms`. If dialogs are
+1. Launch **VMZero** from the Archive. It opens on a menu:
+
+   ```
+   VMZero
+   > Select a game...       (opens the picker)
+     Exit
+   ```
+
+2. The picker is the native file browser, filtered to `.vms`. If dialogs are
    unavailable (the FAP Studio simulator's bridge, or a bare device) the app
-   falls back to the first `.vms` in that folder.
+   falls back to the first `.vms` in that folder. **Back** returns to the menu.
 3. The game is read straight into the core's own 64 KiB flash allocation --
    no second buffer, no card image.
 4. It runs at 60 Hz; the 48x32 LCD is drawn 2x and centred (96x64).
-5. **Back** (short, no game) or **Back held** leaves.
+5. **Back held for 5 s** stops the game and returns to the menu, which now
+   offers to resume it:
 
-Buttons: D-pad -> VMU D-pad, **OK** -> VMU **A**. The VMU's B, MODE and SLEEP
-are unmapped for now because the Flipper has three buttons fewer than the VMU
-has inputs; Back is reserved for leaving.
+   ```
+   tetris.vms
+   > Resume
+     Select a different game...
+     Exit
+   ```
+
+6. **Back** on the menu leaves the app.
+
+Why the two Back gestures differ: during play Back *is* the VMU's A, so a tap
+has to belong to the game and a long hold cannot be mistaken for one. On the
+menu Back is not a game input, so a plain tap leaves immediately.
+
+Buttons: D-pad -> VMU D-pad, **Back** -> VMU **A**, **OK** -> VMU **B**. A is
+the play button, so it goes on Back, which sits at the edge of the case; OK is
+in the middle of the d-pad and awkward to press while steering. The VMU's MODE
+and SLEEP are still unmapped.
 
 ### The one change to the vendored core
 
@@ -250,7 +272,7 @@ The native options that *are* supported — **and what the app uses**:
 - The `file_browser` **view module** (one of the documented view modules), if we
   want it embedded in a scene alongside our own views.
 - A `.fap` dropped in `/ext/apps/…` shows in the Archive with the native
-  "Open" action, which calls `vmu_emulator_app(NULL)`; a chosen path can be
+  "Open" action, which calls `vmzero_app(NULL)`; a chosen path can be
   remembered in the app's `.settings` file so the second launch starts the
   last game directly.
 

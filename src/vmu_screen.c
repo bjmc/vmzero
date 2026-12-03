@@ -47,22 +47,15 @@ void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on) {
 
 void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuStatus* status) {
     furi_assert(canvas);
-
-    char line[40];
+    furi_assert(image);
 
     canvas_set_color(canvas, ColorWhite);
     canvas_draw_box(canvas, 0, 0, 128, 64);
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontSecondary);
 
-    if(!image) {
-        canvas_draw_str_aligned(canvas, 64, 26, AlignCenter, AlignBottom, "No game");
-        if(status) {
-            canvas_draw_str_aligned(canvas, 64, 38, AlignCenter, AlignTop, status->message);
-        }
-        return;
-    }
-
+    /* The VMU's own switch is off: the panel is dark and says so, because a
+     * blank screen with the app still running would read as a freeze. */
     if(!on) {
         canvas_draw_str_aligned(canvas, 64, 32, AlignCenter, AlignCenter, "SLEEP");
         return;
@@ -74,27 +67,6 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
     if(status && status->asleep) return;
 
     canvas_draw_xbm(canvas, (128 - VMU_FRAME_W) / 2, 0, VMU_FRAME_W, VMU_FRAME_H, image);
-
-    /* A paused game is fully covered by the pause panel: it names the game and
-     * both ways out, and hides the frozen picture, which looks like a stall. */
-    if(status && status->paused) {
-        canvas_set_color(canvas, ColorWhite);
-        canvas_draw_box(canvas, 0, 0, 128, 64);
-        canvas_set_color(canvas, ColorBlack);
-
-        canvas_draw_str_aligned(
-            canvas, 64, 10, AlignCenter, AlignTop, status->title ? status->title : "Paused");
-        snprintf(line, sizeof(line), "fps %u", status->fps);
-        canvas_draw_str_aligned(canvas, 64, 21, AlignCenter, AlignTop, line);
-        snprintf(line, sizeof(line), "OK: play  Hold Back: menu");
-        canvas_draw_str_aligned(canvas, 64, 54, AlignCenter, AlignTop, line);
-        return;
-    }
-
-    /* Playing: the game gets the whole 96x64. A title here would have to be
-     * drawn ON the picture, and canvas text is not transparent -- it writes
-     * every pixel of each glyph cell, background included, so a per-frame
-     * title box punched through the bottom of the image and flickered. */
 }
 
 /* Draw straight from a core. Callers must own the core: rendering happens
@@ -102,10 +74,7 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
  * while another thread may be stepping the core. It exists for the host-side
  * checks and for setup code that runs before the emulator starts. */
 void vmu_screen_draw(Canvas* canvas, const VmuCore* core, const VmuStatus* status) {
-    if(!core) {
-        vmu_screen_blit(canvas, NULL, false, status);
-        return;
-    }
+    furi_assert(core);
     uint8_t image[VMU_FRAME_BYTES];
     bool on;
 

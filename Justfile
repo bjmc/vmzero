@@ -21,7 +21,7 @@ check:
 
 # Lint the app's own sources (the vendored core keeps upstream's style)
 lint:
-    uv run ufbt lint 2>&1 | grep -E "src/(vmu_emu|vmu_screen|vmu_app_i)" || true
+    uv run ufbt lint 2>&1 | grep -E "src/(vmzero|vmu_screen)" || true
 
 # Re-apply the venv patch that makes MCP-injected presses reach the GUI
 patch-mcp:

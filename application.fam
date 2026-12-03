@@ -1,12 +1,12 @@
 App(
-    appid="vmu_emulator",
-    name="VMU Emulator",
+    appid="vmzero",
+    name="VMZero",
     apptype=FlipperAppType.EXTERNAL,
-    entry_point="vmu_emulator_app",
+    entry_point="vmzero_app",
     stack_size=4 * 1024,
     fap_category="Games",
     fap_version="0.1",
-    fap_icon="vmu_emulator.png",
+    fap_icon="vmzero.png",
     fap_description="Minimal VMU (Dreamcast memory card) emulator",
     fap_author="vmzero",
     # scratch/ holds the firmware SDK clone; its C files are not ours.
