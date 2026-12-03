@@ -273,8 +273,16 @@ static void vmu_menu_refill(VmuApp* app) {
         /* No game to name, so the header is the app's -- unless a load just
          * failed, in which case the reason is worth more than the name. A
          * failure leaves no game loaded, so this is the branch that has to
-         * show it. */
-        submenu_set_header(app->menu, app->message[0] ? app->message : "VMZero");
+         * show it.
+         *
+         * Otherwise the header teaches the gesture the next screen needs: a
+         * player who starts a game with nothing but a tap cannot otherwise
+         * learn that leaving it takes a hold. */
+        if(app->message[0]) {
+            submenu_set_header(app->menu, app->message);
+        } else {
+            submenu_set_header(app->menu, "hold Back to exit game");
+        }
         submenu_add_item(app->menu, "Select a game...", VmuMenuPlay, vmu_menu_chosen, app);
     }
     submenu_add_item(app->menu, "Exit", VmuMenuExit, vmu_menu_chosen, app);

@@ -93,10 +93,15 @@ a game the `.VMS` bytes belong at block 0, so a bare `.VMS` loads directly. See
 1. Launch **VMZero** from the Archive. It opens on a menu:
 
    ```
-   VMZero
+   hold Back to exit game
    > Select a game...       (opens the picker)
      Exit
    ```
+
+   The header is the one screen a player sees *before* starting a game, so it
+   is where the 5 s Back hold gets taught; a game is otherwise entered with a
+   single tap and the gesture would never be discovered. A failed load puts
+   its reason there instead.
 
 2. The picker is the native file browser, filtered to `.vms`. If dialogs are
    unavailable (the FAP Studio simulator's bridge, or a bare device) the app
