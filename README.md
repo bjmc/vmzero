@@ -110,7 +110,7 @@ a game the `.VMS` bytes belong at block 0, so a bare `.VMS` loads directly. See
    ```
    tetris.vms
    > Resume
-     Select a different game...
+     Switch game...
      Exit
    ```
 

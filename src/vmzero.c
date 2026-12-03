@@ -268,7 +268,7 @@ static void vmu_menu_refill(VmuApp* app) {
         submenu_set_header(app->menu, name ? name + 1 : app->path);
         submenu_add_item(app->menu, "Resume", VmuMenuPlay, vmu_menu_chosen, app);
         submenu_add_item(
-            app->menu, "Select a different game...", VmuMenuOther, vmu_menu_chosen, app);
+            app->menu, "Switch game...", VmuMenuOther, vmu_menu_chosen, app);
     } else {
         /* No game to name, so the header is the app's -- unless a load just
          * failed, in which case the reason is worth more than the name. A

@@ -28,46 +28,75 @@
 #define VMU_SIDE_W (128 - VMU_FRAME_W) / 2
 
 /*
- * Each letterbox sidebar, filled with a 25% dither rather than left white.
+ * The letterbox sidebars, filled with a 45-degree hatch and mirrored about the
+ * picture.
  *
- * Several games draw a play field whose edge is a thin dark line on a dark
- * background, and against a white margin that edge simply disappears: the eye
- * reads the bright white as "nothing here" and the boundary of the play area is
- * lost. A light-grey dither reads as a distinct, static surface instead -- flat
- * enough not to compete with the game, but unmistakably outside it.
+ * Several games draw a play field whose boundary is a thin dark line on a dark
+ * background, and against plain white that edge vanishes: the eye reads the
+ * bright margin as "nothing here" and the play area's edge is lost.
  *
- * 25%, not 50%: a half-dark sidebar is visually heavy either side of a dim
- * picture and pulls the eye away from the game. A quarter is clearly a surface
- * while staying in the background.
+ * A filled texture rather than a border line. A rule on each side marks only the
+ * two vertical edges, which reads as an incomplete frame -- and closing it would
+ * mean a line above and below the picture, costing two of the 64 rows. At 48x32
+ * scaled to 96x64 the play area is too small to give rows away for decoration,
+ * so the sidebars carry the whole signal instead.
  *
- * The tile is VMU_SIDE_W x 64: the full height, because the pattern has to stay
- * in phase from row to row, and the full width of one sidebar because the two
- * are identical. If the margins were not symmetric the right sidebar would need
- * its own tile -- an odd offset shifts the pattern's phase, which is why this is
- * generated rather than drawn as two copies of one narrow strip.
+ * The two sidebars are mirror images: "\" on the left, "/" on the right. Two
+ * reasons. A single direction reads as a slant, and at the edge of vision a
+ * slant suggests movement, so the margin appears to slide even when the game is
+ * still; mirroring cancels that. It also makes the pair symmetric about the
+ * picture, so the framing looks deliberate rather than like one texture that
+ * happened to be tiled across the screen. A crosshatch was tried instead and
+ * abandoned: crossing the directions makes the motifs read as polygons rather
+ * than a hatch, and the obvious construction bands badly (see below).
  *
- * The pattern is a 4x4 cell with one lit pixel per row, staggered so that every
- * row and every column holds exactly one. That is what keeps the density even:
- * a regular 4px grid would instead read as visible lines, and the eye is quick
- * to pick out a repeating stripe. 1px features also stay finer than the game's,
- * since the picture beside it is 2x and every game pixel is a 2x2 block -- so
- * the sidebars can never be mistaken for part of the picture.
+ * Each tile is a 4x4 cell with one lit pixel per row, walking one column per
+ * row -- exactly 45 degrees. That stagger is what keeps it even: a vertical or
+ * horizontal spacing of 4 would read as bleed lines and the eye catches those
+ * immediately. Both tiles hold exactly 4 lit pixels on every row and 16 in every
+ * column, so there is nothing to band, and both are 25% dense.
+ *
+ * Plain crosshatching does NOT work by comparison. Lighting every pixel where
+ * (x+y)%4==0 or (x-y)%4==0 lands at 37.5% and the lit count alternates 8, 4, 8,
+ * 4 down the rows, which bands visibly: the two families intersect, so the
+ * crossings double up. The single diagonal has none of that.
+ *
+ * "Mirror" means reflected about the screen centre, x -> 127-x, not merely the
+ * opposite slant. Reflecting one 16px sidebar onto the other inverts its
+ * horizontal phase: the plain "/" version is not the reflection, it is offset by
+ * one pixel, and the two sidebars visibly disagree. The right tile is therefore
+ * generated as the exact horizontal reversal of the left, which at this width is
+ * a different byte sequence -- hence two arrays rather than one. If the margins
+ * were not symmetric the phase would need reworking as well.
  *
  * LSB-first within each byte, as canvas_draw_xbm() expects.
  */
-static const uint8_t vmu_margin_tile[] = {
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
-    0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88, 0x11, 0x11, 0x44, 0x44, 0x22, 0x22, 0x88, 0x88,
+static const uint8_t vmu_margin_left[] = {
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+    0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88, 0x11, 0x11, 0x22, 0x22, 0x44, 0x44, 0x88, 0x88,
+};
+static const uint8_t vmu_margin_right[] = {
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
+    0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11, 0x88, 0x88, 0x44, 0x44, 0x22, 0x22, 0x11, 0x11,
 };
 _Static_assert(
-    sizeof(vmu_margin_tile) == (VMU_SIDE_W / 8) * VMU_FRAME_H,
-    "margin tile must be exactly one sidebar at one byte per 8 pixels");
+    sizeof(vmu_margin_left) == (VMU_SIDE_W / 8) * VMU_FRAME_H,
+    "left margin tile must be exactly one sidebar at one byte per 8 pixels");
+_Static_assert(
+    sizeof(vmu_margin_right) == (VMU_SIDE_W / 8) * VMU_FRAME_H,
+    "right margin tile must be exactly one sidebar at one byte per 8 pixels");
 
 void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on) {
     furi_assert(core);
@@ -111,17 +140,17 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
      * and the backlight is off too, so anything drawn would be unreadable. */
     if(status && status->asleep) return;
 
-    /* Margins are skipped while asleep, along with the picture: a sleeping game
-     * is a dark panel, and a bright dither around a blank LCD would look like a
-     * failed redraw rather than a sleeping VMU.
+    /* The sidebars are skipped while asleep, along with the picture: a sleeping
+     * game is a dark panel, and a hatched margin around a blank LCD would look
+     * like a failed redraw rather than a sleeping VMU.
      *
-     * They live here, in the blit, rather than in vmu_screen_render(): the
-     * sidebars are a Flipper decoration, so the composed frame stays exactly the
-     * VMU's own 96x64 picture and nothing about the LCD's contents depends on
+     * They are drawn here, in the blit, rather than composed into the frame: the
+     * sidebars are a Flipper decoration, so the composed picture stays exactly
+     * the VMU's own 96x64 output and nothing about the LCD's contents depends on
      * how the host chooses to frame it. */
     if(!(status && status->asleep)) {
-        canvas_draw_xbm(canvas, 0, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_tile);
-        canvas_draw_xbm(canvas, 128 - VMU_SIDE_W, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_tile);
+        canvas_draw_xbm(canvas, 0, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_left);
+        canvas_draw_xbm(canvas, 128 - VMU_SIDE_W, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_right);
     }
 
     canvas_draw_xbm(canvas, (128 - VMU_FRAME_W) / 2, 0, VMU_FRAME_W, VMU_FRAME_H, image);
