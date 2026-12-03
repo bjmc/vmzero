@@ -140,8 +140,12 @@ static void vmu_tick(void* context) {
      * reporting A, which is what keeps a long A press from being both a jump in
      * the game and a jump out of it. The A already reported on the frames before
      * the threshold stands, exactly as a real button held on the hardware would
-     * until the host decides it was a gesture. */
-    if(!app->in_browser && vmu_button_pressed(&gpio_button_back)) {
+     * until the host decides it was a gesture.
+     *
+     * Not while the game is asleep: the press that wakes it is the player asking
+     * to play, so it must not also count towards the menu. Counting from the
+     * next press is what keeps a long wake press from becoming a menu press. */
+    if(!app->in_browser && !app->asleep && vmu_button_pressed(&gpio_button_back)) {
         app->back_held_us += VMU_FRAME_US;
         if(!app->hold_fired && app->back_held_us >= VMU_HOLD_BACK_MS * 1000u) {
             app->hold_fired = true;

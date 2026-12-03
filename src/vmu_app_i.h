@@ -49,13 +49,15 @@
 #define VMU_DRAW_HZ 20u
 #define VMU_DRAW_MIN_MS (1000u / VMU_DRAW_HZ)
 
-/* How long Back must be held on the emulator to leave the app.
+/* How long Back must be held on the emulator to reach the app's own controls.
  *
  * The firmware's own Long fires at INPUT_LONG_PRESS_COUNTS * INPUT_PRESS_TICKS
- * = 2 * 150 ms, which is far too short to tell "the game is holding A" from
- * "the player wants the menu". One second separates the two comfortably, and
- * matches the hold the Flipper's own Power menu uses. */
-#define VMU_HOLD_BACK_MS 1000u
+ * = 2 * 150 ms, which is far too short: Back is the VMU's A, so a long A press
+ * in a game is ordinary play, not a request for the menu. Five seconds is long
+ * enough that no game's A-hold is mistaken for the gesture, and still short
+ * enough that holding the key deliberately feels like an action rather than a
+ * wait. */
+#define VMU_HOLD_BACK_MS 5000u
 
 /* Games live here on the SD card; the browser starts here too. */
 #define VMU_APPS_PATH "/ext/apps_data/vmu"
