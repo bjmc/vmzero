@@ -42,6 +42,19 @@
 #define VMU_APPS_PATH "/ext/apps_data/vmu"
 #define VMU_EXTENSION ".vms"
 
+/* The buzzer, in the core's units: one count of the 32,768 Hz quartz divided by
+ * 6, so a timer period of `p` counts is VMU_TONE_HZ(p) hertz. The speaker's PWM
+ * tops out at 42667 Hz (period 4), and anything above that is ultrasonic anyway,
+ * so shorter periods are played as silence rather than folded down. */
+#define VMU_TONE_HZ(period) (196608.0f / (float)(period))
+#define VMU_TONE_MIN_PERIOD 5u
+
+/* Volume, passed straight to the HAL. It is cubed inside furi_hal_speaker_start,
+ * so this is much louder than the number suggests: 0.6 is a 22% duty cycle, and
+ * 1.0 would be a 50% square wave at full blast. Tuned against real games on a
+ * small speaker. */
+#define VMU_TONE_VOLUME 0.6f
+
 /* The four screens. Listed in the order the player meets them, which is also the
  * order their views are torn down. */
 enum {
@@ -165,6 +178,11 @@ typedef struct {
     bool has_game;
     bool load_pending; /* a chosen file still has to be read into the core */
     char message[96]; /* explains a failed load, under the menu's header */
+
+    /* The buzzer, and whether we hold the speaker. Ownership is exclusive, so it
+     * is taken on the first note and given back when the game falls silent. */
+    bool tone_on;
+    uint32_t tone_period; /* 0 forces the next note to be re-sent */
 } VmuApp;
 
 int32_t vmzero_app(void* p);

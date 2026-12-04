@@ -36,6 +36,8 @@ static unsigned vmu_buttons(const VmuApp* app) {
 }
 
 static bool vmu_load_game(VmuApp* app, const char* path);
+static void vmu_sound(VmuApp* app);
+static void vmu_sound_stop(VmuApp* app);
 static void vmu_publish(VmuApp* app, uint32_t now_ms);
 static void vmu_show_menu(VmuApp* app);
 static void vmu_splash_dismiss(VmuApp* app);
@@ -54,6 +56,7 @@ static void vmu_leave_sleep(VmuApp* app) {
  * resume it; `has_game` is what decides which menu is drawn. */
 static void vmu_stop_playing(VmuApp* app) {
     vmu_leave_sleep(app);
+    vmu_sound_stop(app); /* a game left making a noise must not keep the speaker */
     app->running = false;
     vmu_show_menu(app);
 }
@@ -146,6 +149,8 @@ static void vmu_tick(void* context) {
      * sleep. Any button wakes it. */
     if(!app->asleep && vmu_core_halted(app->core)) {
         app->asleep = true;
+        /* A sleeping VMU is silent, and the speaker is a shared resource. */
+        vmu_sound_stop(app);
         /* Backlight first, then the picture, so the panel is never left lit on a
          * cleared white frame. */
         furi_hal_light_set(LightBacklight, 0x00);
@@ -160,7 +165,54 @@ static void vmu_tick(void* context) {
     }
     if(app->asleep) return;
 
+    vmu_sound(app);
     vmu_publish(app, furi_get_tick());
+}
+
+/* The VMU's buzzer, on the Flipper's speaker. The core already decodes it: one
+ * timer period in units of 1/6 the 32,768 Hz quartz cycle, which is a frequency
+ * of 196608/period Hz. No buffer, no sample rate, nothing to allocate.
+ *
+ * Notes the PWM cannot reach (its ceiling is 42667 Hz) are dropped rather than
+ * clamped or octave-folded: everything above 49 kHz is ultrasonic, and the only
+ * notes in vmu_pack above the ceiling are 49152, 65536 and 98304 Hz -- the
+ * timer's own minimum periods, i.e. a deliberate "as high as possible" from the
+ * game. Folding them down would sound like real notes the game never asked for;
+ * silence is the truthful answer. Losing them costs no melody, because no
+ * audible note is affected. */
+static void vmu_sound(VmuApp* app) {
+    /* The HAL applies no mute check of its own -- the notification service gates
+     * on stealth mode before every sound it makes. Bypassing that would beep a
+     * muted Flipper. */
+    if(furi_hal_rtc_is_flag_set(FuriHalRtcFlagStealthMode)) {
+        vmu_sound_stop(app);
+        return;
+    }
+
+    unsigned period = 0, pulse = 0;
+    if(!vmu_core_tone(app->core, &period, &pulse) || period < VMU_TONE_MIN_PERIOD) {
+        vmu_sound_stop(app);
+        return;
+    }
+
+    if(!app->tone_on) {
+        if(!furi_hal_speaker_acquire(0)) return; /* something else owns it */
+        app->tone_on = true;
+        app->tone_period = 0; /* volume is set fresh below */
+    }
+
+    if(period == app->tone_period) return;
+
+    app->tone_period = period;
+    furi_hal_speaker_start(VMU_TONE_HZ(period), VMU_TONE_VOLUME);
+}
+
+static void vmu_sound_stop(VmuApp* app) {
+    if(!app->tone_on) return;
+    furi_hal_speaker_stop();
+    furi_hal_speaker_release();
+    app->tone_on = false;
+    app->tone_period = 0;
 }
 
 /* Compose on the thread that owns the core and push only what is worth pushing:
@@ -500,9 +552,10 @@ int32_t vmzero_app(void* p) {
     furi_string_free(app->browser_path);
     view_dispatcher_free(app->dispatcher);
 
-    /* The game may have left the backlight dark when it slept; never hand the
-     * Flipper back to the desktop with a lit screen and no light. */
+    /* Never hand the Flipper back to the desktop with a dark screen and no light,
+     * or with the speaker still claimed. */
     furi_hal_light_set(LightBacklight, 0xff);
+    vmu_sound_stop(app);
 
     vmu_core_destroy(app->core);
     furi_record_close(RECORD_GUI);
