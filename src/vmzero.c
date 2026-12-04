@@ -129,18 +129,31 @@ static void vmu_start_pending_load(VmuApp* app) {
  * emulator: one frame of VMU time, and a redraw. */
 static void vmu_tick(void* context) {
     VmuApp* app = context;
+    const uint32_t now = furi_get_tick();
 
-    /* The launch splash owns the screen until it is finished or dismissed.
-     * Driving it from here rather than from a timer of its own means it shares
-     * the one redraw path every other screen uses, and it costs one comparison
-     * per tick once it is over. */
-    if(!app->splash_done) {
-        app->splash_step++;
-        if(app->splash_step >= VMU_SPLASH_STEPS) {
+    /* The launch splash owns the screen until it is finished or dismissed, and
+     * it advances on the splash's own clock -- 24 Hz, not the tick's 60 Hz. The
+     * emulator learned this the hard way (see VMU_DRAW_HZ): every redraw ships
+     * the panel's whole 1 KiB framebuffer, and asking for 60 of those a second
+     * is more than the display link carries. The surplus does not add frames,
+     * it shows up as flicker. The splash has the same budget, so it gets the
+     * same ceiling; it is drawn over 0.7 s and then held, and 24 fps is smooth.
+     *
+     * Paced off `furi_get_tick()` rather than by counting ticks, so the
+     * animation still lands on VMU_SPLASH_US if the tick rate ever changes. */
+    if(!app->splash_done && now >= app->splash_next_ms) {
+        app->splash_next_ms = now + VMU_SPLASH_MIN_MS;
+        if(app->splash_step < VMU_SPLASH_STEPS) {
+            app->splash_step++;
+            view_commit_model(app->splash_view, true);
+        } else if(app->splash_hold > 0) {
+            /* The whole spiral is on screen. Nothing about it changes, so there
+             * is nothing to push -- just spend the frames it is held for. */
+            app->splash_hold--;
+        } else {
             vmu_splash_dismiss(app);
             return;
         }
-        view_commit_model(app->splash_view, true);
     }
 
     vmu_start_pending_load(app);
@@ -161,8 +174,7 @@ static void vmu_tick(void* context) {
      * Not while the game is asleep: the press that wakes it is the player asking
      * to play, so it must not also count towards the menu. Counting from the
      * next press is what keeps a long wake press from becoming a menu press. */
-    bool watching =
-        app->has_game && app->running && !app->in_browser && !app->asleep;
+    bool watching = app->has_game && app->running && !app->in_browser && !app->asleep;
     if(watching && vmu_button_pressed(&gpio_button_back)) {
         app->back_held_us += VMU_FRAME_US;
         if(!app->hold_fired && app->back_held_us >= VMU_HOLD_BACK_MS * 1000u) {
@@ -281,8 +293,7 @@ static void vmu_menu_refill(VmuApp* app) {
         const char* name = strrchr(app->path, '/');
         submenu_set_header(app->menu, name ? name + 1 : app->path);
         submenu_add_item(app->menu, "Resume", VmuMenuPlay, vmu_menu_chosen, app);
-        submenu_add_item(
-            app->menu, "Switch game...", VmuMenuOther, vmu_menu_chosen, app);
+        submenu_add_item(app->menu, "Switch game...", VmuMenuOther, vmu_menu_chosen, app);
     } else {
         /* No game to name, so the header is the app's -- unless a load just
          * failed, in which case the reason is worth more than the name. A
@@ -552,6 +563,7 @@ int32_t vmzero_app(void* p) {
      * the splash ends, not here, so nothing is refilled twice. */
     app->status.asleep = false;
     app->splash_step = 0;
+    app->splash_hold = VMU_SPLASH_HOLD_FRAMES;
     view_dispatcher_switch_to_view(app->dispatcher, VmuViewSplash);
     view_dispatcher_run(app->dispatcher);
 

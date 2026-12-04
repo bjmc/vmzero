@@ -23,6 +23,12 @@ check:
 lint:
     uv run ufbt lint 2>&1 | grep -E "src/(vmzero|vmu_screen)" || true
 
+# Print the splash spiral's brush table for each candidate stroke width.
+# Copy the row you want into vmu_brush[] in src/vmu_splash.c -- the values are
+# half-widths, so a row of 2 paints 5 px.
+brush *ARGS:
+    uv run python tools/brush_table.py {{ARGS}}
+
 # Re-apply the venv patch that makes MCP-injected presses reach the GUI
 patch-mcp:
     uv run python tools/patch_mcp.py

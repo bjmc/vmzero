@@ -48,7 +48,7 @@
  * games while leaving the link idle 2/3 of the time. Redraws are also skipped
  * entirely when the composed frame matches what is already on screen, so a
  * static picture costs nothing. */
-#define VMU_DRAW_HZ 20u
+#define VMU_DRAW_HZ     20u
 #define VMU_DRAW_MIN_MS (1000u / VMU_DRAW_HZ)
 
 /* How long Back must be held during play to reach the menu.
@@ -80,26 +80,49 @@ enum {
 
 /* How long the splash takes to draw itself in.
  *
- * One second: long enough to read as an animation rather than a flicker, short
- * enough that it is not in the way of starting a game. Any press ends it early
+ * 0.7 s: long enough to read as an animation rather than a flicker, short enough
+ * that it is not in the way of starting a game. Any press ends it early
  * regardless. */
-#define VMU_SPLASH_US 1000000u
+#define VMU_SPLASH_US 700000u
+
+/* Ceiling on how often the splash is pushed to the panel.
+ *
+ * The same reason as VMU_DRAW_HZ: a redraw ships the whole 1 KiB framebuffer,
+ * and 60 a second is more than the link carries, so the surplus surfaces as
+ * flicker rather than as extra frames. 24 fps is smooth for an animation this
+ * short and stays under the ceiling the emulator already had to respect. */
+#define VMU_SPLASH_HZ     24u
+#define VMU_SPLASH_MIN_MS (1000u / VMU_SPLASH_HZ)
 
 /* How many redraws the reveal is cut into.
  *
- * The app ticks at VMU_FRAME_US (16.7 ms), so this is the animation's real frame
- * rate -- it cannot exceed the tick, and 60 steps lands on 1 s at exactly 60 Hz.
- * Kept separate from VMU_FRAME_US because the splash is a host animation, not
- * emulated time, and must not speed up or slow down with the emulator. */
-#define VMU_SPLASH_STEPS 60u
+ * Derived from the frame period, not from VMU_SPLASH_US directly: the animation
+ * lasts VMU_SPLASH_STEPS * VMU_SPLASH_MIN_MS, so taking the step count from the
+ * period keeps the real duration and the intended one from drifting apart (16
+ * steps of 41 ms is 656 ms, not the 700 ms VMU_SPLASH_US claims). Rounded up,
+ * which puts the duration just over rather than just under. */
+#define VMU_SPLASH_STEPS \
+    ((VMU_SPLASH_US + (VMU_SPLASH_MIN_MS * 1000u) / 2) / (VMU_SPLASH_MIN_MS * 1000u))
 
-/* VMU_SPLASH_US and VMU_SPLASH_STEPS are the same duration expressed two ways;
- * if one is changed without the other the animation silently runs at the wrong
- * speed, so tie them together. Rounded, because 1 s is not a whole number of
- * 16.667 ms ticks (it is 59.99). */
+/* How many frames the finished spiral is held for before the menu takes over.
+ *
+ * Separate from VMU_SPLASH_US because it buys something the drawing time cannot:
+ * the last frame is the only one that shows the whole spiral, so without a hold
+ * the complete logo is on screen for a single frame and the shape is never
+ * actually seen -- the eye catches the animation stopping, not the drawing.
+ *
+ * Counted in frames rather than milliseconds because that is the clock the
+ * splash already runs on: at 24 fps, 2 frames is ~82 ms, which is as close to
+ * "about a tenth of a second" as this rate can get without new machinery. */
+#define VMU_SPLASH_HOLD_FRAMES 2u
+
+/* The splash must not try to redraw faster than the tick, or it would advance
+ * on ticks that arrive unevenly relative to its own clock and stutter. */
 _Static_assert(
-    (VMU_SPLASH_US + VMU_FRAME_US / 2) / (VMU_FRAME_US) == (VMU_SPLASH_STEPS),
-    "VMU_SPLASH_STEPS must be VMU_SPLASH_US / VMU_FRAME_US");
+    VMU_SPLASH_MIN_MS >= VMU_FRAME_US / 1000u,
+    "VMU_SPLASH_HZ must not exceed the tick rate");
+_Static_assert(VMU_SPLASH_STEPS > 1, "the splash needs at least two frames");
+_Static_assert(VMU_SPLASH_HOLD_FRAMES > 0, "the held frame is the whole point");
 
 /* The menu's options. The indices are the same in both menus -- there is one
  * menu view, refilled for the state it is shown in -- so a callback can switch
@@ -146,6 +169,8 @@ typedef struct {
     View* splash_view;
     bool splash_done;
     uint32_t splash_step;
+    uint32_t splash_next_ms; /* when the next frame is due, paced at VMU_SPLASH_HZ */
+    uint32_t splash_hold; /* frames left to show the finished spiral */
 
     /* The core, and the picture of it the draw callback blits. Both are only
      * touched from the GUI thread (the run loop and the draw callback are the
