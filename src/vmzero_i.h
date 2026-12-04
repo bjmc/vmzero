@@ -123,7 +123,7 @@ typedef struct {
 
     /* The core, and the picture of it the draw callback blits. Both are only
      * touched from the app thread, so there is no lock to get wrong. */
-    VmuCore* core;
+    VmuCore* core; /* NULL until a game is loaded: allocated per game, sized to it */
     VmuStatus status;
 
     /* Two composed pictures: the app thread writes the back buffer and publishes
