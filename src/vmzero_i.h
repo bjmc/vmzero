@@ -51,11 +51,6 @@
 #define VMU_TONE_HZ(period) (196608.0f / (float)(period))
 #define VMU_TONE_MIN_PERIOD 5u
 
-/* The loudest a game plays, scaled by the user's speaker setting (see
- * vmu_sound_volume). The HAL cubes it, so it is louder than the number suggests:
- * 0.6 is a 22% duty cycle. Tuned against real games on a small speaker. */
-#define VMU_TONE_VOLUME 0.6f
-
 /* Where the notification service keeps the speaker volume the Settings menu edits.
  * Not in the SDK's headers, so the layout is mirrored in vmu_sound_volume(). */
 #define VMU_NOTIFICATION_SETTINGS "/int/.notification.settings"

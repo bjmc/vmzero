@@ -231,7 +231,10 @@ static void vmu_sound(VmuApp* app) {
         return;
     }
 
-    float volume = vmu_sound_volume(app) * VMU_TONE_VOLUME;
+    /* The user's setting is the whole of the volume control, with no local
+     * constant on top: at 100% this is the HAL's full 50% duty square wave, which
+     * is as loud as the speaker goes. */
+    float volume = vmu_sound_volume(app);
     if(volume <= 0.0f) { /* the slider is at zero: say nothing */
         vmu_sound_stop(app);
         return;
