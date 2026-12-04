@@ -22,7 +22,8 @@ just launch   # build, upload to the Flipper, and start it
 
 `just build` on its own leaves the `.fap` in `dist/`; copy it to
 `/ext/apps/Games/` to install it by hand. `just` with no arguments lists the
-other targets.
+other targets, including `just check` (emulator tests) and `just vendor`
+(report drift from upstream).
 
 ## Playing
 

@@ -19,6 +19,10 @@ check:
     tools/check.sh
     tools/check.sh asan
 
+# Report drift between the vendored files and upstream PSP2DC
+vendor:
+    tools/vendor-check.sh
+
 # Lint the app's own sources (the vendored core keeps upstream's style)
 lint:
     uv run ufbt lint 2>&1 | grep -E "src/(vmzero|vmu_screen)" || true
