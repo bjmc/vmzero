@@ -51,11 +51,14 @@
 #define VMU_TONE_HZ(period) (196608.0f / (float)(period))
 #define VMU_TONE_MIN_PERIOD 5u
 
-/* Volume, passed straight to the HAL. It is cubed inside furi_hal_speaker_start,
- * so this is much louder than the number suggests: 0.6 is a 22% duty cycle, and
- * 1.0 would be a 50% square wave at full blast. Tuned against real games on a
- * small speaker. */
+/* Volume at the top of the system slider, scaled by the user's own setting (see
+ * vmu_sound_volume). The HAL cubes it, so this is louder than the number
+ * suggests: 0.6 is a 22% duty cycle. Tuned against real games on a small speaker. */
 #define VMU_TONE_VOLUME 0.6f
+
+/* Where the notification service keeps the speaker volume the Settings menu edits.
+ * Not in the SDK's headers, so the layout is mirrored in vmu_sound_volume(). */
+#define VMU_NOTIFICATION_SETTINGS "/int/.notification.settings"
 
 /* The four screens. Listed in the order the player meets them, which is also the
  * order their views are torn down. */

@@ -187,6 +187,43 @@ static void vmu_tick(void* context) {
  * game. Folding them down would sound like real notes the game never asked for;
  * silence is the truthful answer. Losing them costs no melody, because no
  * audible note is affected. */
+/* The user's speaker volume, 0..1, from the notification service's own settings
+ * file. Read rather than applied by the system: furi_hal_speaker_start() sets the
+ * PWM duty from whatever it is given and knows nothing about settings, so a host
+ * that calls it directly bypasses the slider completely. Falls back to full
+ * volume -- never silence -- when the file is missing or unrecognised, so a device
+ * that has never saved settings still plays. */
+static float vmu_sound_volume(VmuApp* app) {
+    /* Mirrors NotificationSettings, which is not in the SDK: version, then three
+     * floats. Only version and speaker_volume are read, but the file must be read
+     * whole to find them. */
+    struct {
+        uint8_t version;
+        float display_brightness;
+        float led_brightness;
+        float speaker_volume;
+        uint32_t display_off_delay_ms;
+        int8_t contrast;
+        uint8_t vibro_on;
+    } settings;
+    static const uint8_t expected_version = 0x02;
+    float volume = 1.0f;
+
+    File* file = storage_file_alloc(app->storage);
+    if(storage_file_open(file, VMU_NOTIFICATION_SETTINGS, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        if(storage_file_read(file, &settings, sizeof settings) == sizeof settings &&
+           settings.version == expected_version) {
+            volume = settings.speaker_volume;
+        }
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+
+    if(volume < 0.0f) volume = 0.0f;
+    if(volume > 1.0f) volume = 1.0f;
+    return volume;
+}
+
 static void vmu_sound(VmuApp* app) {
     /* The HAL applies no mute check of its own -- the notification service gates
      * on stealth mode before every sound it makes. Bypassing that would beep a
@@ -202,16 +239,22 @@ static void vmu_sound(VmuApp* app) {
         return;
     }
 
+    float volume = vmu_sound_volume(app) * VMU_TONE_VOLUME;
+    if(volume <= 0.0f) { /* the slider is at zero: say nothing */
+        vmu_sound_stop(app);
+        return;
+    }
+
     if(!app->tone_on) {
         if(!furi_hal_speaker_acquire(0)) return; /* something else owns it */
         app->tone_on = true;
-        app->tone_period = 0; /* volume is set fresh below */
+        app->tone_period = 0; /* the note below must be sent */
     }
 
     if(period == app->tone_period) return;
 
     app->tone_period = period;
-    furi_hal_speaker_start(VMU_TONE_HZ(period), VMU_TONE_VOLUME);
+    furi_hal_speaker_start(VMU_TONE_HZ(period), volume);
 }
 
 static void vmu_sound_stop(VmuApp* app) {
