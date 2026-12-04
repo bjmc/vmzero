@@ -36,6 +36,8 @@ static unsigned vmu_buttons(const VmuApp* app) {
 }
 
 static bool vmu_load_game(VmuApp* app, const char* path);
+static void vmu_save(VmuApp* app);
+static void vmu_restore_sav(VmuApp* app);
 static void vmu_sound(VmuApp* app);
 static void vmu_sound_stop(VmuApp* app);
 static void vmu_publish(VmuApp* app, uint32_t now_ms);
@@ -57,6 +59,7 @@ static void vmu_leave_sleep(VmuApp* app) {
 static void vmu_stop_playing(VmuApp* app) {
     vmu_leave_sleep(app);
     vmu_sound_stop(app); /* a game left making a noise must not keep the speaker */
+    vmu_save(app); /* leaving the game is the ordinary commit point */
     app->running = false;
     vmu_show_menu(app);
 }
@@ -82,6 +85,7 @@ static void vmu_start_pending_load(VmuApp* app) {
     app->load_pending = false;
     vmu_leave_sleep(app);
     app->has_game = vmu_load_game(app, app->path);
+    if(app->has_game) vmu_restore_sav(app);
     app->running = app->has_game;
     /* vmu_load_game() explains a failure in app->message, which the menu shows
      * under its header. A load that worked must not inherit a stale error. */
@@ -151,6 +155,9 @@ static void vmu_tick(void* context) {
         app->asleep = true;
         /* A sleeping VMU is silent, and the speaker is a shared resource. */
         vmu_sound_stop(app);
+        /* A real card commits its flash when the game stops, which is what the
+         * sleep is: the point at which a game has finished with its high score. */
+        vmu_save(app);
         /* Backlight first, then the picture, so the panel is never left lit on a
          * cleared white frame. */
         furi_hal_light_set(LightBacklight, 0x00);
@@ -418,6 +425,170 @@ static bool vmu_custom_event(void* context, uint32_t event) {
     return true;
 }
 
+/* ---- saves -------------------------------------------------------------- */
+
+/* A game saves by rewriting bytes *inside its own .VMS file*: there is no save
+ * area and no directory entry, because on a real VMU the high scores live in the
+ * game's own file and the card cannot tell which bytes they are. So a save is a
+ * diff of the live flash against the .VMS on disk.
+ *
+ * The diff streams a block at a time with the .VMS as the baseline rather than
+ * keeping a copy in RAM: the file is already on the card, so this costs 512 bytes
+ * of scratch instead of duplicating the game. It also means a .sav cannot drift
+ * from the .VMS it belongs to.
+ *
+ * One .sav per game, beside it with the same stem: this is a memory card, not an
+ * emulator with save slots. */
+#define VMU_SAV_MAGIC "VZS1"
+#define VMU_SAV_BLOCK 512
+
+/* "…/Game.vms" -> "…/Game.sav", in the same directory. */
+static void vmu_sav_path(const char* vms, char* out, size_t size) {
+    snprintf(out, size, "%s", vms);
+    size_t len = strlen(vms);
+    if(len >= 4) snprintf(out + len - 4, size - (len - 4), VMU_SAV_EXT);
+}
+
+/* Write the diff to <stem>.sav.
+ *
+ * Called on every way out of a game -- back to the menu, the VMU's own sleep, and
+ * app exit -- because a card commits its flash when the game stops, and losing
+ * scores to a mid-game exit is the annoying case. All three go through here so
+ * there is one definition of "saved"; the dirty check makes the common "nothing
+ * was written" an O(1) return. */
+static void vmu_save(VmuApp* app) {
+    if(!app->has_game || !app->core) return;
+    if(vmu_core_flash_dirty(app->core) < 0) return; /* nothing written */
+
+    char sav[160];
+    vmu_sav_path(app->path, sav, sizeof sav);
+
+    File* game = storage_file_alloc(app->storage);
+    if(!storage_file_open(game, app->path, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        storage_file_free(game);
+        return;
+    }
+
+    /* Written to a temporary first, so a full or removed card cannot leave a
+     * half-written file where a working save used to be. */
+    char tmp[168];
+    snprintf(tmp, sizeof tmp, "%s.tmp", sav);
+    File* out = storage_file_alloc(app->storage);
+    bool ok = storage_file_open(out, tmp, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    if(ok) ok = storage_file_write(out, VMU_SAV_MAGIC, 4) == 4;
+
+    uint32_t limit = vmu_core_flash_len(app->core);
+    const uint8_t* live = vmu_core_flash(app->core);
+    uint64_t file_size = storage_file_size(game);
+    size_t changed = 0;
+    uint8_t orig[VMU_SAV_BLOCK];
+
+    for(uint32_t off = 0; ok && off < limit; off += VMU_SAV_BLOCK) {
+        /* Past the end of the .VMS reads as zero, exactly as loading it does. */
+        memset(orig, 0, sizeof orig);
+        if(off < file_size) {
+            size_t want = (size_t)(file_size - off);
+            if(want > sizeof orig) want = sizeof orig;
+            /* A short read would compare against the wrong bytes, so fail the save
+             * rather than persist nonsense. */
+            if(storage_file_read(game, orig, want) != want) {
+                ok = false;
+                break;
+            }
+        }
+
+        uint32_t n = limit - off < VMU_SAV_BLOCK ? limit - off : VMU_SAV_BLOCK;
+        const uint8_t* mine = live + off;
+        if(memcmp(mine, orig, n) == 0) continue;
+
+        /* Runs, not whole blocks, so the .sav is as small as the change really is
+         * (the games measured write 1 to 1098 bytes, not 512 at a time). */
+        uint32_t run_start = 0;
+        for(uint32_t i = 0; ok && i <= n; i++) {
+            bool differs = i < n && mine[i] != orig[i];
+            if(differs && !run_start) run_start = i;
+            if(!differs && run_start) {
+                uint32_t at = off + run_start, len = i - run_start;
+                ok = storage_file_write(out, &at, 4) == 4 &&
+                     storage_file_write(out, &len, 4) == 4 &&
+                     storage_file_write(out, mine + run_start, len) == len;
+                changed += len;
+                run_start = 0;
+            }
+        }
+    }
+
+    /* A trailing -1 marks a complete file, so a torn write is rejected on load
+     * instead of being applied as a partial save. */
+    uint32_t end = 0xffffffffu;
+    if(ok) ok = storage_file_write(out, &end, 4) == 4;
+    storage_file_close(out);
+    storage_file_free(out);
+    storage_file_close(game);
+    storage_file_free(game);
+
+    if(!ok) {
+        storage_common_remove(app->storage, tmp);
+        return;
+    }
+    storage_common_remove(app->storage, sav);
+    if(changed) {
+        storage_common_rename(app->storage, tmp, sav);
+    } else {
+        /* The game wrote back the same bytes: there is no save to keep, and a
+         * stale one from an earlier session must not survive. */
+        storage_common_remove(app->storage, tmp);
+    }
+    vmu_core_flash_clean(app->core);
+}
+
+/* Apply <stem>.sav over the freshly loaded .VMS. Anything unreadable, torn or out
+ * of range is skipped: the .VMS alone is a valid game, so a bad save must never
+ * stop one starting. */
+static void vmu_restore_sav(VmuApp* app) {
+    char sav[160];
+    vmu_sav_path(app->path, sav, sizeof sav);
+
+    File* file = storage_file_alloc(app->storage);
+    if(!storage_file_open(file, sav, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        storage_file_free(file);
+        return;
+    }
+
+    uint32_t limit = vmu_core_flash_len(app->core);
+    uint8_t* live = vmu_core_flash_mut(app->core);
+    char magic[4];
+    size_t applied = 0;
+
+    if(storage_file_read(file, magic, 4) == 4 && memcmp(magic, VMU_SAV_MAGIC, 4) == 0) {
+        for(;;) {
+            uint32_t at, len;
+            if(storage_file_read(file, &at, 4) != 4) break;
+            if(at == 0xffffffffu) break; /* complete */
+            if(storage_file_read(file, &len, 4) != 4) break;
+            if(at >= limit) break;
+            if(len > limit - at) len = limit - at;
+            /* In pieces: a run may cover the whole card. */
+            uint32_t done = 0;
+            while(done < len) {
+                uint8_t buf[64];
+                uint32_t n = len - done < sizeof buf ? len - done : sizeof buf;
+                if(storage_file_read(file, buf, n) != n) break;
+                memcpy(live + at + done, buf, n);
+                done += n;
+            }
+            if(done < len) break;
+            applied += len;
+        }
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+
+    if(applied) FURI_LOG_I(TAG, "restored %u bytes of save", (unsigned)applied);
+    /* The .VMS plus what was just applied is now the card, so nothing is pending. */
+    vmu_core_flash_clean(app->core);
+}
+
 /* ---- loading ------------------------------------------------------------ */
 
 /* Read a .VMS straight into the core's own flash: no second buffer, and no
@@ -556,6 +727,7 @@ int32_t vmzero_app(void* p) {
      * or with the speaker still claimed. */
     furi_hal_light_set(LightBacklight, 0xff);
     vmu_sound_stop(app);
+    vmu_save(app); /* last chance: the game may never have slept or been left */
 
     vmu_core_destroy(app->core);
     furi_record_close(RECORD_GUI);

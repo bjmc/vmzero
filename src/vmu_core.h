@@ -64,6 +64,10 @@ int      vmu_core_tone(const VmuCore *c, unsigned *period, unsigned *inv_pulse);
 uint8_t *vmu_core_flash_mut(VmuCore *c);
 const uint8_t *vmu_core_flash(const VmuCore *c);            /* flash_len bytes */
 uint32_t vmu_core_flash_len(const VmuCore *c);
+/* the lowest byte written since the last clear, or -1; a host that saves to disk
+ * can skip its diff when a game wrote nothing */
+int32_t  vmu_core_flash_dirty(const VmuCore *c);
+void     vmu_core_flash_clean(VmuCore *c);
 /* -1 while the game runs; once it has left (MODE's exit, SLEEP, or any BIOS
  * entry the emulated BIOS does not provide) the BIOS address it called. The
  * VMU then idles in the BIOS and the screen keeps its last picture. */

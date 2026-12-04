@@ -112,6 +112,9 @@ struct VmuCore {
      * rather than a fixed 128 KiB. Accesses past flash_len see zeroes. */
     uint8_t *flash;
     uint32_t flash_len;
+    /* first byte written since the host last cleared this, or -1: lets a host
+     * skip re-reading the card image when a game wrote nothing */
+    uint32_t flash_dirty;
     uint8_t  ram[2][256];
     uint8_t  sfr[128];
     uint8_t  xram[3][128];
@@ -273,7 +276,9 @@ static uint8_t flash_byte(const VmuCore *c, unsigned addr)
 static void flash_put(VmuCore *c, unsigned addr, uint8_t val)
 {
     addr &= 0x1ffff;
-    if (addr < c->flash_len) c->flash[addr] = val;
+    if (addr >= c->flash_len) return;
+    c->flash[addr] = val;
+    if (addr < c->flash_dirty) c->flash_dirty = addr;
 }
 
 static uint8_t ext_byte(const VmuCore *c, unsigned addr)
@@ -997,6 +1002,7 @@ VmuCore *vmu_core_create_sized(uint32_t flash_len)
     if (!c) return NULL;
     c->flash = (uint8_t *)(c + 1);
     c->flash_len = flash_len;
+    c->flash_dirty = UINT32_MAX;
     c->bios_exit = -1;
     vmu_core_reset(c);
     return c;
@@ -1144,4 +1150,14 @@ uint8_t *vmu_core_flash_mut(VmuCore *c)
 uint32_t vmu_core_flash_len(const VmuCore *c)
 {
     return c->flash_len;
+}
+
+int32_t vmu_core_flash_dirty(const VmuCore *c)
+{
+    return c->flash_dirty == UINT32_MAX ? -1 : (int32_t)c->flash_dirty;
+}
+
+void vmu_core_flash_clean(VmuCore *c)
+{
+    c->flash_dirty = UINT32_MAX;
 }

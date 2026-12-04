@@ -41,6 +41,8 @@
 /* Games live here on the SD card; the browser starts here too. */
 #define VMU_APPS_PATH "/ext/apps_data/vmu"
 #define VMU_EXTENSION ".vms"
+/* Saves sit beside the game with the same stem: one .sav, as one card would. */
+#define VMU_SAV_EXT   ".sav"
 
 /* The buzzer, in the core's units: one count of the 32,768 Hz quartz divided by
  * 6, so a timer period of `p` counts is VMU_TONE_HZ(p) hertz. The speaker's PWM

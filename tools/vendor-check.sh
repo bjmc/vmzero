@@ -30,7 +30,7 @@ done
 echo
 echo "upstream HEAD: $(cd "$UPSTREAM" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "expected patches in vmu_core.*: trimmed flash (accessors + sized alloc),"
-echo "game_blocks() on a short image, vmu_core_halted/flash_mut/flash_len."
+echo "game_blocks() on a short image, vmu_core_halted/flash_mut/flash_len, flash_dirty."
 
 if [ "${1:-}" = "--fail" ] && [ "$FAIL" -ne 0 ]; then
     echo
