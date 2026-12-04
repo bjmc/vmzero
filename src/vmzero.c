@@ -225,14 +225,6 @@ static float vmu_sound_volume(VmuApp* app) {
 }
 
 static void vmu_sound(VmuApp* app) {
-    /* The HAL applies no mute check of its own -- the notification service gates
-     * on stealth mode before every sound it makes. Bypassing that would beep a
-     * muted Flipper. */
-    if(furi_hal_rtc_is_flag_set(FuriHalRtcFlagStealthMode)) {
-        vmu_sound_stop(app);
-        return;
-    }
-
     unsigned period = 0, pulse = 0;
     if(!vmu_core_tone(app->core, &period, &pulse) || period < VMU_TONE_MIN_PERIOD) {
         vmu_sound_stop(app);
