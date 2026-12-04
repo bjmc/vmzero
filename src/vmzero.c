@@ -45,19 +45,9 @@ static void vmu_show_menu(VmuApp* app);
 static void vmu_splash_dismiss(VmuApp* app);
 static void vmu_menu_chosen(void* context, uint32_t index);
 
-/* Leaving a game must restore the backlight: the VMU's sleep darkened it, and a
- * dark screen with the app still running looks broken. */
-static void vmu_leave_sleep(VmuApp* app) {
-    if(!app->asleep) return;
-    app->asleep = false;
-    furi_hal_light_set(LightBacklight, 0xff);
-    app->shown_valid = false; /* force a repaint of whatever comes next */
-}
-
 /* Stop playing and show the menu. The game stays loaded, so the menu offers to
  * resume it; `has_game` is what decides which menu is drawn. */
 static void vmu_stop_playing(VmuApp* app) {
-    vmu_leave_sleep(app);
     vmu_sound_stop(app); /* a game left making a noise must not keep the speaker */
     vmu_save(app); /* leaving the game is the ordinary commit point */
     app->running = false;
@@ -83,7 +73,6 @@ static void vmu_hold_back(VmuApp* app) {
 static void vmu_start_pending_load(VmuApp* app) {
     if(!app->load_pending) return;
     app->load_pending = false;
-    vmu_leave_sleep(app);
     app->has_game = vmu_load_game(app, app->path);
     if(app->has_game) vmu_restore_sav(app);
     app->running = app->has_game;
@@ -122,8 +111,8 @@ static void vmu_tick(void* context) {
     /* The hold gesture, playing only: Back is the game's A there, so this is how a
      * long A press is told from a request for the menu. `hold_fired` withholds A
      * while the gesture is claimed, so one press cannot be both a jump and a jump
-     * out. Not while asleep, where the press means "wake and play". */
-    bool watching = app->has_game && app->running && !app->in_browser && !app->asleep;
+     * out. */
+    bool watching = app->has_game && app->running && !app->in_browser;
     if(watching && vmu_button_pressed(&gpio_button_back)) {
         app->back_held_us += VMU_FRAME_US;
         if(!app->hold_fired && app->back_held_us >= VMU_HOLD_BACK_MS * 1000u) {
@@ -141,45 +130,19 @@ static void vmu_tick(void* context) {
      * the buttons held is what the hardware does. Checked before sleeping so a
      * press landing on this tick is not swallowed. */
     unsigned buttons = vmu_buttons(app);
-    if(app->asleep && buttons) vmu_leave_sleep(app);
 
     /* VMU time follows real time, clamped, as upstream's front end does: a
      * slow frame stretches VMU time rather than speeding the game up. */
     vmu_core_set_buttons(app->core, buttons);
     vmu_core_run(app->core, VMU_FRAME_US);
 
-    /* The VMU has put itself to sleep: blank the panel and drop the backlight,
-     * which is what the hardware does and the point of the sleep. Any button
-     * wakes it.
-     *
-     * Keyed on the LCD being switched off, not on the CPU being halted. HALT is
-     * only how the core waits for an interrupt, and games use it as an idle
-     * loop -- 31 of the 126 in vmu_pack halt while the LCD is still showing a
-     * menu, waiting for a button. Keying on HALT blanked those the moment the
-     * picture stopped changing, which looked like a blank screen that flickered
-     * on a keypress. Across all 126 games, none ever turns the LCD off, so this
-     * trigger is currently unreachable in practice -- but it is the faithful one,
-     * and it cannot misfire on an idle loop. */
-    if(!app->asleep && !vmu_core_screen_on(app->core)) {
-        app->asleep = true;
-        /* A sleeping VMU is silent, and the speaker is a shared resource. */
-        vmu_sound_stop(app);
-        /* A real card commits its flash when the game stops, which is what the
-         * sleep is: the point at which a game has finished with its high score. */
-        vmu_save(app);
-        /* Backlight first, then the picture, so the panel is never left lit on a
-         * cleared white frame. */
-        furi_hal_light_set(LightBacklight, 0x00);
-        /* Blank what is shown rather than the game's last frame, which
-         * vmu_compose() would copy back into `shown`. */
-        memset(app->shown, 0, VMU_FRAME_BYTES);
-        app->shown_valid = true;
-        app->frame_on = true;
-        memset(app->frames[app->front], 0, VMU_FRAME_BYTES);
-        view_commit_model(app->emulator_view, true);
-        return;
-    }
-    if(app->asleep) return;
+    /* No host-side sleep. A game can switch its own LCD off -- four in vmu_pack
+     * do, LinearWatch and SkiesOfArcadiaPinataQuest at about 59.5 s, an idle
+     * auto-off -- but that only clears the display-enable bit: the game keeps its
+     * picture, no input turns the bit back on, and the CPU simply halts waiting
+     * for an interrupt. Blanking the panel on that register hid a game that was
+     * still there and locked the screen dark for good, because waking never
+     * changed the bit. The Flipper darkens its own backlight when idle anyway. */
 
     vmu_sound(app);
     vmu_publish(app, furi_get_tick());
@@ -249,6 +212,15 @@ static void vmu_sound(VmuApp* app) {
         return;
     }
 
+    /* Ownership can be lost while this loop runs -- the notification service takes
+     * the speaker for its own sequences -- and a released speaker still reports a
+     * frequency, so a stale `tone_on` would keep calling start() on a mutex we no
+     * longer hold. The HAL does not check that, but release() does, so the check
+     * is repeated here and the flag re-synced when it disagrees. */
+    if(app->tone_on && !furi_hal_speaker_is_mine()) {
+        app->tone_on = false;
+        app->tone_period = 0;
+    }
     if(!app->tone_on) {
         if(!furi_hal_speaker_acquire(0)) return; /* something else owns it */
         app->tone_on = true;
@@ -263,10 +235,13 @@ static void vmu_sound(VmuApp* app) {
 
 static void vmu_sound_stop(VmuApp* app) {
     if(!app->tone_on) return;
-    furi_hal_speaker_stop();
-    furi_hal_speaker_release();
     app->tone_on = false;
     app->tone_period = 0;
+    /* release() furi_checks that the mutex is ours, so only release what we still
+     * hold; if the service took it, stopping is its business, not ours. */
+    if(!furi_hal_speaker_is_mine()) return;
+    furi_hal_speaker_stop();
+    furi_hal_speaker_release();
 }
 
 /* Compose on the thread that owns the core and push only what is worth pushing:
@@ -434,8 +409,7 @@ static bool vmu_splash_view_input(InputEvent* event, void* context) {
 static void vmzero_draw(Canvas* canvas, void* model) {
     VmuApp* app = *(VmuApp**)model;
 
-    app->status.asleep = app->asleep;
-    vmu_screen_blit(canvas, app->frames[app->front], app->frame_on, &app->status);
+    vmu_screen_blit(canvas, app->frames[app->front]);
 }
 
 /* Only OK needs handling here: Back is read as GPIO in vmu_tick, and consuming
@@ -752,7 +726,6 @@ int32_t vmzero_app(void* p) {
 
     /* The splash first: the app's one drawing of itself. The menu is built when
      * the splash ends, not here, so nothing is refilled twice. */
-    app->status.asleep = false;
     app->splash_step = 0;
     app->splash_hold = VMU_SPLASH_HOLD_FRAMES;
     view_dispatcher_switch_to_view(app->dispatcher, VmuViewSplash);

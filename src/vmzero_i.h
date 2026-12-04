@@ -137,7 +137,6 @@ typedef struct {
     /* The core, and the picture of it the draw callback blits. Both are only
      * touched from the app thread, so there is no lock to get wrong. */
     VmuCore* core; /* NULL until a game is loaded: allocated per game, sized to it */
-    VmuStatus status;
 
     /* Two composed pictures: the app thread writes the back buffer and publishes
      * it by flipping the index, so the GUI thread only ever reads a frame finished
@@ -152,11 +151,6 @@ typedef struct {
     uint32_t drawn_at_ms; /* when the panel was last pushed, for the pacing */
     uint8_t shown[VMU_FRAME_BYTES]; /* what is currently on the panel */
     bool shown_valid;
-
-    /* The VMU's own sleep: the game halted the CPU (PCON bit 0) waiting for a
-     * button. A real VMU goes dark, so the panel is blanked and the backlight
-     * dropped rather than kept lit on a stale picture. */
-    bool asleep;
 
     /* "No game" and "paused" are the same screen, so:
      *   !running  menu, with `has_game` picking which one

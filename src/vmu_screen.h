@@ -10,21 +10,14 @@
 #define VMU_FRAME_STRIDE (VMU_FRAME_W / 8)
 #define VMU_FRAME_BYTES  (VMU_FRAME_H * VMU_FRAME_STRIDE)
 
-/*
- * What the screen's decorations show: the VMU draws nothing but the LCD, so these
- * are only ever what the LCD itself can be (paused and "no game" being the menu).
- */
-typedef struct {
-    bool asleep; /* the game halted the CPU: blank the panel, like the hardware */
-} VmuStatus;
-
 /* Compose the VMU's picture into an XBM, off the emulator thread. `on` reports
- * whether the VMU's screen is enabled. */
+ * whether the LCD controller is enabled, which some games clear on an idle
+ * auto-off; the pixels stay valid either way. */
 void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on);
 
 /* Draw a composed frame: the LCD centred, with sidebars so the play area's edge is
  * visible. No text: canvas text is not transparent and would punch a hole. */
-void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuStatus* status);
+void vmu_screen_blit(Canvas* canvas, const uint8_t* image);
 
 /* Draw straight from a core (used by the host-side checks, not by the app). */
-void vmu_screen_draw(Canvas* canvas, const VmuCore* core, const VmuStatus* status);
+void vmu_screen_draw(Canvas* canvas, const VmuCore* core);

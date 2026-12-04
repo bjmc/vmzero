@@ -54,8 +54,13 @@ void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on) {
     furi_assert(out);
 
     memset(out, 0, VMU_FRAME_BYTES);
+
+    /* `on` is reported but deliberately not acted on: some games clear the LCD
+     * controller's enable bit on an idle auto-off (SkiesOfArcadiaPinataQuest and
+     * LinearWatch at about 59.5 s) while their picture stays in RAM exactly as it
+     * was, and no input restores the bit. Honouring it here blanked a game that
+     * was still there, with only the sidebars drawn around the hole. */
     *on = vmu_core_screen_on(core);
-    if(!*on) return;
 
     for(int y = 0; y < VMU_H; y++) {
         for(int x = 0; x < VMU_W; x++) {
@@ -70,7 +75,7 @@ void vmu_screen_render(const VmuCore* core, uint8_t* out, bool* on) {
     }
 }
 
-void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuStatus* status) {
+void vmu_screen_blit(Canvas* canvas, const uint8_t* image) {
     furi_assert(canvas);
     furi_assert(image);
 
@@ -79,36 +84,22 @@ void vmu_screen_blit(Canvas* canvas, const uint8_t* image, bool on, const VmuSta
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontSecondary);
 
-    /* The VMU's own switch is off: the panel is dark and says so, because a
-     * blank screen with the app still running would read as a freeze. */
-    if(!on) {
-        canvas_draw_str_aligned(canvas, 64, 32, AlignCenter, AlignCenter, "SLEEP");
-        return;
-    }
-
-    /* A sleeping game is a dark panel: no text (the backlight is off too, so it
-     * would be unreadable) and no sidebars, which around a blank LCD would look
-     * like a failed redraw. */
-    if(status && status->asleep) return;
-
     /* The sidebars are drawn here rather than composed into the frame, so the
      * composed picture stays exactly the VMU's own output and nothing about the
      * LCD depends on how the host frames it. */
-    if(!(status && status->asleep)) {
-        canvas_draw_xbm(canvas, 0, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_left);
-        canvas_draw_xbm(canvas, 128 - VMU_SIDE_W, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_right);
-    }
+    canvas_draw_xbm(canvas, 0, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_left);
+    canvas_draw_xbm(canvas, 128 - VMU_SIDE_W, 0, VMU_SIDE_W, VMU_FRAME_H, vmu_margin_right);
 
     canvas_draw_xbm(canvas, (128 - VMU_FRAME_W) / 2, 0, VMU_FRAME_W, VMU_FRAME_H, image);
 }
 
 /* Draw straight from a core, for the host-side checks only: rendering happens
  * here, so this is not safe from a draw callback. */
-void vmu_screen_draw(Canvas* canvas, const VmuCore* core, const VmuStatus* status) {
+void vmu_screen_draw(Canvas* canvas, const VmuCore* core) {
     furi_assert(core);
     uint8_t image[VMU_FRAME_BYTES];
     bool on;
 
     vmu_screen_render(core, image, &on);
-    vmu_screen_blit(canvas, image, on, status);
+    vmu_screen_blit(canvas, image);
 }
