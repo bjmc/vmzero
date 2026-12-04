@@ -148,10 +148,19 @@ static void vmu_tick(void* context) {
     vmu_core_set_buttons(app->core, buttons);
     vmu_core_run(app->core, VMU_FRAME_US);
 
-    /* The game halted the CPU and is waiting for a button: blank the panel and
-     * drop the backlight, which is what the hardware does and the point of the
-     * sleep. Any button wakes it. */
-    if(!app->asleep && vmu_core_halted(app->core)) {
+    /* The VMU has put itself to sleep: blank the panel and drop the backlight,
+     * which is what the hardware does and the point of the sleep. Any button
+     * wakes it.
+     *
+     * Keyed on the LCD being switched off, not on the CPU being halted. HALT is
+     * only how the core waits for an interrupt, and games use it as an idle
+     * loop -- 31 of the 126 in vmu_pack halt while the LCD is still showing a
+     * menu, waiting for a button. Keying on HALT blanked those the moment the
+     * picture stopped changing, which looked like a blank screen that flickered
+     * on a keypress. Across all 126 games, none ever turns the LCD off, so this
+     * trigger is currently unreachable in practice -- but it is the faithful one,
+     * and it cannot misfire on an idle loop. */
+    if(!app->asleep && !vmu_core_screen_on(app->core)) {
         app->asleep = true;
         /* A sleeping VMU is silent, and the speaker is a shared resource. */
         vmu_sound_stop(app);
