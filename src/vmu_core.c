@@ -108,10 +108,8 @@ static const uint16_t isr_addr[IRQ_COUNT] = {
 };
 
 struct VmuCore {
-    /* The card image. Allocated in the same block as the struct (see
-     * vmu_core_create_sized), so a game costs sizeof(VmuCore) + its own
-     * blocks instead of a fixed 128 KiB. Reads and writes at or past
-     * flash_len see zeroes, as an unwritten card does. */
+    /* The card image, allocated with the struct so a game costs its own blocks
+     * rather than a fixed 128 KiB. Accesses past flash_len see zeroes. */
     uint8_t *flash;
     uint32_t flash_len;
     uint8_t  ram[2][256];
@@ -263,16 +261,15 @@ static void set_acc(VmuCore *c, unsigned v)
     R(ACC) = v;
 }
 
-/* Every flash read goes through here: a trimmed card reads as zero past its
- * end, so no access can leave the allocation. */
+/* Every flash read goes through here, so a trimmed card cannot be read past its
+ * allocation. */
 static uint8_t flash_byte(const VmuCore *c, unsigned addr)
 {
     addr &= 0x1ffff;
     return addr < c->flash_len ? c->flash[addr] : 0;
 }
 
-/* Similarly for writes: a write past the end of a trimmed card is dropped,
- * as the emulated BIOS already refuses ones outside the game's own blocks. */
+/* Writes likewise: past the end of a trimmed card the write is dropped. */
 static void flash_put(VmuCore *c, unsigned addr, uint8_t val)
 {
     addr &= 0x1ffff;
@@ -990,9 +987,7 @@ VmuCore *vmu_core_create(void)
     return vmu_core_create_sized(VMU_CORE_GAME_BYTES);
 }
 
-/* One calloc: the struct and its flash back to back. flash_len may be any
- * size, but a game's is at most VMU_CORE_GAME_BYTES (the BIOS's limit) and
- * never zero. */
+/* One calloc: the struct and its flash back to back. flash_len must not be zero. */
 VmuCore *vmu_core_create_sized(uint32_t flash_len)
 {
     VmuCore *c;

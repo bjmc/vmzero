@@ -1,11 +1,8 @@
 #include "vmu_splash.h"
 
-/* The launch animation: the VMZero spiral, traced out from the centre.
- *
- * The shape is a circular Archimedean spiral fitted to the project's logo: 2.73
- * turns at the logo's own stroke-to-pitch ratio, so it keeps its weight. It is
- * not a per-pixel copy -- the logo is 2D and slightly lopsided -- but it has the
- * same proportions and the same round openings at both ends. */
+/* The launch animation: a circular Archimedean spiral fitted to the project's
+ * logo, 2.73 turns at its stroke-to-pitch ratio. Not a per-pixel copy, but the
+ * same proportions and openings at both ends. */
 static const int8_t vmu_spiral_points[] = {
     1,   2,   -2,  3,   -5,  1,   -5,  -2,  -4,  -4,  -3,  -6,  0,   -7,  2,   -7,  5,   -7,
     7,   -5,  8,   -3,  9,   -1,  9,   1,   9,   4,   8,   6,   7,   8,   5,   10,  3,   11,
@@ -24,24 +21,10 @@ static const int8_t vmu_spiral_points[] = {
 #define VMU_SPIRAL_CX 64
 #define VMU_SPIRAL_CY 32
 
-/* The brush, as a row of half-widths describing a disc of diameter
- * VMU_SPIRAL_STROKE.
- *
- * These numbers are radii, not diameters: a half-width of 2 paints 5 px, so
- * {2,3,3,2} was 7 px across in its widest rows, not the 4 px its comment
- * claimed. The table used to be written by hand alongside an unused
- * VMU_SPIRAL_STROKE macro, and the two drifted apart, which is why changing the
- * stroke width appeared to do nothing. It is generated from the diameter now
- * (tools/brush_table.py) instead of typed in.
- *
- * A disc, not parallel offset lines: shifting a segment *vertically* by one
- * pixel widens a horizontal part of the curve by the full amount but widens a
- * vertical part by nothing, so the apparent width varies as cos(angle) against
- * the vertical -- which reads as an ink pen, not as the logo's even stroke. A
- * disc has no preferred direction.
- *
- * The first and last rows are narrower, which is what rounds the ends; whole
- * pixels only, so the outline steps rather than curving smoothly at this size. */
+/* The brush: one half-width per row of a disc VMU_SPIRAL_STROKE px across, so 2
+ * paints 5 px. A disc, not offset lines: shifting vertically widens horizontal
+ * parts of the curve and not vertical ones, which reads as an ink pen. Generate
+ * with tools/brush_table.py. */
 #define VMU_SPIRAL_STROKE 4
 static const int8_t vmu_brush[] = {1, 2, 2, 1};
 #define VMU_BRUSH_ROWS ((int)(sizeof(vmu_brush) / sizeof(vmu_brush[0])))
@@ -66,33 +49,22 @@ void vmu_splash_draw(Canvas* canvas, uint32_t step, uint32_t steps) {
 
     canvas_set_color(canvas, ColorBlack);
 
-    /* The name first, so the spiral is drawn over it if the two ever touch: the
-     * spiral is the drawing and the text is the caption. Nothing overlaps at
-     * present -- the text sits below the spiral's lowest point -- but drawing in
-     * this order makes the intent explicit rather than accidental.
-     *
-     * Positioned from the font's own metrics instead of hard-coded rows: the
-     * baseline is one descender height from the bottom of the panel, so the
-     * glyphs stand on the corner rather than floating above it, and this keeps
-     * working if the font or its metrics change. */
+    /* The name first, so the spiral draws over it if they ever touch. The baseline
+     * is one descender up from the bottom edge, taken from the font's metrics. */
     canvas_set_font(canvas, FontPrimary);
     const CanvasFontParameters* font = canvas_get_font_params(canvas, FontPrimary);
     int baseline = 64 - 1 - font->descender;
     canvas_draw_str(canvas, 0, baseline, "VMZero");
 
-    /* Reveal by drawing a longer prefix of the same polyline, not by drawing a
-     * shorter spiral. The two look different: a shorter spiral puts its last
-     * point somewhere new each frame, so the line appears to swing around,
-     * whereas a prefix ends where the curve actually goes and the pen looks
-     * like it is tracing the path. */
+    /* Reveal a longer prefix of the same polyline rather than a shorter spiral: a
+     * shorter one moves its last point every frame and the line appears to swing
+     * around, whereas a prefix ends where the curve goes and reads as tracing. */
     size_t points = sizeof(vmu_spiral_points) / (2 * sizeof(int8_t));
     size_t shown = (size_t)((uint64_t)step * (points - 1) / steps);
     if(shown == 0) return;
 
-    /* Stamp along each segment densely enough that the disc never skips a pixel:
-     * the brush is 4 px tall, the sampling below puts at most one point per
-     * pixel of travel, and neighbouring stamps in between are what fill the
-     * gaps on the longer segments. */
+    /* Stamp along each segment at most one pixel apart, so the disc never skips a
+     * pixel on the longer segments. */
     int x_prev = VMU_SPIRAL_CX + vmu_spiral_points[0];
     int y_prev = VMU_SPIRAL_CY + vmu_spiral_points[1];
     vmu_spiral_stamp(canvas, x_prev, y_prev);

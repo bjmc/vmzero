@@ -34,8 +34,8 @@ typedef struct VmuCore VmuCore;
 #define VMU_ICON_CLOCK 0x4
 #define VMU_ICON_FLASH 0x8
 
-/* flash_len is how much card the core gets (VMU_CORE_GAME_BYTES is the
- * right size for a single game); NULL when out of memory */
+/* flash_len is how much card the core gets (VMU_CORE_GAME_BYTES suits a single
+ * game); NULL when out of memory */
 VmuCore *vmu_core_create(void);                  /* VMU_CORE_GAME_BYTES */
 VmuCore *vmu_core_create_sized(uint32_t flash_len);
 void     vmu_core_destroy(VmuCore *c);
@@ -68,14 +68,9 @@ uint32_t vmu_core_flash_len(const VmuCore *c);
  * entry the emulated BIOS does not provide) the BIOS address it called. The
  * VMU then idles in the BIOS and the screen keeps its last picture. */
 int      vmu_core_bios_exit(const VmuCore *c);
-/* Whether the CPU is halted rather than running.
- *
- * PCON's low bit is the SH-2's HALT state: a PHP/PON sleep puts the CPU here,
- * and a port interrupt clears it again (poll_buttons). A real VMU's sleep is
- * only a sleep at the system level -- the BIOS wakes the CPU on a button and
- * then decides whether to blank the display -- but exposing HALT lets the host
- * screen the backlight and stop stepping, which is the same energy saving
- * without pretending to run the BIOS's own sleep routine. */
+/* Whether the CPU is halted rather than running: PCON's low bit, cleared by a port
+ * interrupt. Exposing it lets the host darken the backlight and stop stepping
+ * without faking the BIOS's own sleep routine. */
 int      vmu_core_halted(const VmuCore *c);
 
 #endif
