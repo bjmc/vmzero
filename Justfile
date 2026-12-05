@@ -16,6 +16,16 @@ launch *ARGS:
 cdb:
     uv run ufbt cdb
 
+# Unit tests for the emulator core. Host-only: vmu_core.c has no SDK
+# dependency, so no Flipper and no game files are needed. Add `asan` for the
+# sanitizer build.
+test MODE="":
+    mkdir -p build/test
+    {{ if MODE == "asan" \
+       { "cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -I src -o build/test/core_asan tests/test_core.c src/vmu_core.c && ./build/test/core_asan" } \
+       else \
+       { "cc -std=c99 -Wall -Wextra -O1 -g -I src -o build/test/core tests/test_core.c src/vmu_core.c && ./build/test/core" } }}
+
 # Verify every game in vmu_pack/ (needs `just upstream` first)
 check:
     tools/check.sh
