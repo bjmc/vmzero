@@ -51,6 +51,8 @@ check "vmu_core_halted"        vmu_core.c 'int vmu_core_halted'
 check "wake_halted"            vmu_core.c 'static void wake_halted'
 check "P3INT guard"            vmu_core.c 'p3int_armed'
 check "one-shot wake latch"    vmu_core.c 'c->wake_pending = 1'
+check "EXIT_EX named"          vmu_core.h 'VMU_BIOS_EXIT_EX'
+check "EXIT_EX handled"        vmu_core.c 'case VMU_BIOS_EXIT_EX:'
 
 if [ "${1:-}" = "--fail" ] && [ "$FAIL" -ne 0 ]; then
     echo

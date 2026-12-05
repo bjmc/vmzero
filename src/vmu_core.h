@@ -15,6 +15,8 @@
  *   3. vmu_core_halted() and vmu_core_screen_on(), so the host can stop
  *      stepping and darken the backlight without faking the BIOS.
  *   4. Waking a sleeping game (see vmu_core_halted below).
+ *   5. EXIT_EX (0x1F0) named as VMU_BIOS_EXIT_EX, so the host can tell a game
+ *      that ended itself from an unknown BIOS entry (see vmu_core_bios_exit).
  *
  * Deviation 4 is not a port of an upstream fix: libevmu has the same freeze,
  * since its evmu_cpu.h still carries the TODO "implement/respect halted flags".
@@ -49,6 +51,12 @@ typedef struct VmuCore VmuCore;
 #define VMU_ICON_GAME  0x2
 #define VMU_ICON_CLOCK 0x4
 #define VMU_ICON_FLASH 0x8
+
+/* The BIOS entry a game calls to leave itself: MODE's "back to the BIOS menu".
+ * libevmu's EVMU_BIOS_SUBROUTINE_EXIT_EX. A game that is over, or whose idle
+ * timeout expires, calls this and never returns -- so vmu_core_bios_exit()
+ * reporting this address means the game has finished, not that it is busy. */
+#define VMU_BIOS_EXIT_EX 0x1f0
 
 /* flash_len is how much card the core gets (VMU_CORE_GAME_BYTES suits a single
  * game); NULL when out of memory */
@@ -86,7 +94,9 @@ int32_t  vmu_core_flash_dirty(const VmuCore *c);
 void     vmu_core_flash_clean(VmuCore *c);
 /* -1 while the game runs; once it has left (MODE's exit, SLEEP, or any BIOS
  * entry the emulated BIOS does not provide) the BIOS address it called. The
- * VMU then idles in the BIOS and the screen keeps its last picture. */
+ * VMU then idles in the BIOS and the screen keeps its last picture.
+ * VMU_BIOS_EXIT_EX means the game ended itself, which is the one case where
+ * there is nothing left to play: see the deviation notes at the top. */
 int      vmu_core_bios_exit(const VmuCore *c);
 /* Whether the CPU is halted rather than running: PCON's low bit, normally cleared
  * by a port interrupt. Exposing it lets the host darken the backlight and stop

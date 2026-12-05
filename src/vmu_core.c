@@ -535,9 +535,13 @@ static unsigned call_bios(VmuCore *c, unsigned pc)
     case 0x130:                                  /* TIMER_EX: the clock, every other half second */
         if (!((c->ram[0][SYS_HALF_SEC] ^= 1) & 1)) bios_tick_second(c);
         return 0x139;
+    case VMU_BIOS_EXIT_EX:                       /* the game ended itself */
     default:
-        /* RESET, SLEEP_EX, EXIT_EX (MODE) and anything else: libevmu has
-         * nothing there, and the CPU idles in the empty ROM from now on */
+        /* EXIT_EX is MODE's "leave the game for the BIOS menu", which is what a
+         * game calls when it is over or when its idle timeout expires. There is
+         * no BIOS here to return to, so it idles like RESET, SLEEP_EX and any
+         * entry libevmu has nothing for -- but the host can tell a finished game
+         * from an unknown entry by the address vmu_core_bios_exit() reports. */
         if (c->bios_exit < 0) c->bios_exit = (int)pc;
         return 0;
     }

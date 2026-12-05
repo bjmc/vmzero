@@ -45,12 +45,16 @@ static void vmu_show_menu(VmuApp* app);
 static void vmu_splash_dismiss(VmuApp* app);
 static void vmu_menu_chosen(void* context, uint32_t index);
 
-/* Stop playing and show the menu. The game stays loaded, so the menu offers to
- * resume it; `has_game` is what decides which menu is drawn. */
-static void vmu_stop_playing(VmuApp* app) {
+/* Every way out of a game commits the same way, so there is one definition of
+ * "left the game": stop the noise, save, stop stepping, and show the menu.
+ * `resumable` is false only when the core itself is finished -- a game that
+ * called EXIT_EX is parked at a BIOS address and will not run again, so it must
+ * not be left loaded, or the menu would offer to resume a dead screen. */
+static void vmu_leave_game(VmuApp* app, bool resumable) {
     vmu_sound_stop(app); /* a game left making a noise must not keep the speaker */
     vmu_save(app); /* leaving the game is the ordinary commit point */
     app->running = false;
+    if(!resumable) app->has_game = false;
     vmu_show_menu(app);
 }
 
@@ -66,7 +70,7 @@ static void vmu_request_exit(VmuApp* app) {
  * `hold_fired` fires once per press until Back is released. */
 static void vmu_hold_back(VmuApp* app) {
     if(!app->has_game || !app->running) return;
-    vmu_stop_playing(app);
+    vmu_leave_game(app, true); /* Back: the game stays loaded, so Resume works */
 }
 
 /* Loads on this thread, between frames: an SD read can take milliseconds. */
@@ -135,6 +139,16 @@ static void vmu_tick(void* context) {
      * slow frame stretches VMU time rather than speeding the game up. */
     vmu_core_set_buttons(app->core, buttons);
     vmu_core_run(app->core, VMU_FRAME_US);
+
+    /* A game that calls EXIT_EX never returns, leaving its last picture on a CPU
+     * that will not run again. That is a game that has decided it is over -- the
+     * player finished it, or the card's own timer did -- so go back to the menu
+     * rather than sit on the dead screen, and drop it: the BIOS does not return
+     * to a game that left this way, so there is nothing to resume. */
+    if(vmu_core_bios_exit(app->core) == VMU_BIOS_EXIT_EX) {
+        vmu_leave_game(app, false);
+        return;
+    }
 
     /* No host-side sleep. A game can switch its own LCD off -- four in vmu_pack
      * do, LinearWatch and SkiesOfArcadiaPinataQuest at about 59.5 s, an idle
@@ -472,11 +486,11 @@ static void vmu_sav_path(const char* vms, char* out, size_t size) {
 
 /* Write the diff to <stem>.sav.
  *
- * Called on every way out of a game -- back to the menu, the VMU's own sleep, and
- * app exit -- because a card commits its flash when the game stops, and losing
- * scores to a mid-game exit is the annoying case. All three go through here so
- * there is one definition of "saved"; the dirty check makes the common "nothing
- * was written" an O(1) return. */
+ * Called on every way out of a game -- back to the menu, the game ending itself,
+ * and app exit -- because a card commits its flash when the game stops, and
+ * losing scores to a mid-game exit is the annoying case. All of them go through
+ * here so there is one definition of "saved"; the dirty check makes the common
+ * "nothing was written" an O(1) return. */
 static void vmu_save(VmuApp* app) {
     if(!app->has_game || !app->core) return;
     if(vmu_core_flash_dirty(app->core) < 0) return; /* nothing written */
