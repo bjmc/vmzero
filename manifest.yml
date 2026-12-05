@@ -6,4 +6,5 @@ sourcecode:
 description: "@.catalog/README.md"
 changelog: "@./changelog.md"
 screenshots:
+  - screenshots/ss2.png
   - screenshots/ss1.png
