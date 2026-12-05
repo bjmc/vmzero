@@ -65,6 +65,22 @@ logs LEVEL="info":
 upstream *ARGS:
     git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
 
+# Shallow-clone the app catalog, whose tools/bundle.py defines the submission
+# rules. `just catalog-check` needs it; it is cloned only on demand.
+catalog:
+    [ -d scratch/catalog ] || git clone --depth 1 https://github.com/flipperdevices/flipper-application-catalog scratch/catalog
+
+# Check the repo against the Apps Catalog's submission rules, without needing
+# the repo to be public: bundle.py itself cannot run until origin+commit_sha
+# resolve, so this re-implements its checks over the working tree.
+catalog-check: catalog
+    uv run python tools/catalog_check.py
+
+# Check that vmzero.png is a valid 10x10 1-bit icon and show it large enough to
+# judge -- at 10x10 a wrong pixel is invisible at 1:1.
+icon PNG="vmzero.png":
+    uv run python tools/iconcheck.py {{PNG}}
+
 # Wipe build outputs only; scratch/ (upstream clone, card images) is kept
 clean:
     rm -rf dist build
