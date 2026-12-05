@@ -118,7 +118,7 @@ struct VmuCore {
     uint8_t  ram[2][256];
     uint8_t  sfr[128];
     uint8_t  xram[3][128];
-    uint8_t  wram[512];
+    uint8_t  wram[512];          /* Maple staging behind VTRBF; the LCD is xram below */
     uint8_t *seg[4];             /* what 0x000, 0x080, 0x100, 0x180 map to */
     int      ext_rom;            /* running from the (empty) ROM: the BIOS */
     uint16_t pc;
