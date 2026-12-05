@@ -1,8 +1,4 @@
 {
   "servers": {
-    "flipper-zero": {
-      "type": "stdio",
-      "command": "/home/bjmc/Sandbox/vmzero/.venv/bin/flipper-mcp"
-    }
   }
 }
