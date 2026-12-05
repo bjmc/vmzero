@@ -6,9 +6,11 @@ default:
 build *ARGS:
     uv run ufbt {{ARGS}}
 
-# Build, upload and launch on a connected Flipper Zero
+# Build, upload and launch on a connected Flipper Zero. The upload is verified
+# against the device's own MD5: `ufbt launch` exits 0 even when it installed
+# nothing, which once left a stale binary running while the log said success.
 launch *ARGS:
-    uv run ufbt launch {{ARGS}}
+    uv run python tools/launch.py {{ARGS}}
 
 # Regenerate compile_commands.json for editor integration
 cdb:
