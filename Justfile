@@ -71,9 +71,23 @@ look *ARGS:
 logs LEVEL="info":
     uv run python tools/logwatch.py {{LEVEL}}
 
-# Shallow-clone upstream PSP2DC into scratch/upstream for reference
+# Shallow-clone upstream PSP2DC into scratch/upstream for `just check` (it uses
+# upstream's card-add-game.py) and `just vendor` (drift against upstream).
+# Pinned: a floating HEAD makes "upstream moved" indistinguishable from "our
+# checkout is stale", which is the whole point of the drift report.
+PSP2DC_REV := "650a899aa187df5e9e057c1de4b712354143cda2"
+
 upstream *ARGS:
-    git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
+    git clone {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
+    git -C scratch/upstream checkout -q {{PSP2DC_REV}}
+
+# Move the pin to current upstream HEAD, then report what changed. Expect the
+# deviation checks to fail until each one is re-applied by hand.
+upstream-bump:
+    git -C scratch/upstream fetch --depth 1 origin
+    git -C scratch/upstream checkout -q origin/HEAD
+    git -C scratch/upstream rev-parse HEAD
+    tools/vendor-check.sh || true
 
 # Shallow-clone the app catalog, whose tools/bundle.py defines the submission
 # rules. `just catalog-check` needs it; it is cloned only on demand.
