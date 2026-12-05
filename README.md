@@ -10,6 +10,10 @@ from PSP2DC, itself derived from Falco Girgis's
 [`licenses/`](licenses). The Flipper front end, the canvas renderer and the
 splash screen are original to this project.
 
+## Screenshots
+
+![The game menu](screenshots/ss1.png)
+
 ## Build and install
 
 Needs [`uv`](https://docs.astral.sh/uv/) and a Flipper Zero connected by USB.
