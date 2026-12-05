@@ -71,9 +71,23 @@ look *ARGS:
 logs LEVEL="info":
     uv run python tools/logwatch.py {{LEVEL}}
 
-# Shallow-clone upstream PSP2DC into scratch/upstream for reference
+# Track upstream PSP2DC at its HEAD, so bug fixes made there can be picked up.
+# Both `just check` (upstream's card-add-game.py) and `just vendor` (drift) need
+# it; they say so and exit if it is missing, so this is never a silent failure.
+# Not a submodule on purpose: the app catalog clones at a commit_sha, and a
+# submodule would put an external repo in the path of rebuilding a published
+# app. The vendored files are what make the app self-contained.
 upstream *ARGS:
     git clone --depth 1 {{ARGS}} https://github.com/pleft/PSP2DC scratch/upstream
+
+# Fetch upstream HEAD into the existing clone. `--depth 1` is kept, so HEAD can
+# be re-fetched, but an older commit cannot be checked out -- if the report below
+# shows changes you want to review against the previous state, reclone instead.
+upstream-update:
+    git -C scratch/upstream fetch --depth 1 origin
+    git -C scratch/upstream reset --hard FETCH_HEAD
+    @git -C scratch/upstream log -1 --format='upstream now at %h (%ad) %s' --date=short
+    tools/vendor-check.sh || true
 
 # Shallow-clone the app catalog, whose tools/bundle.py defines the submission
 # rules. `just catalog-check` needs it; it is cloned only on demand.

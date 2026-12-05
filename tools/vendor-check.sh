@@ -42,6 +42,24 @@ done
 
 echo
 echo "upstream HEAD: $(cd "$UPSTREAM" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
+# Name what upstream changed in the files we vendor. The line counts above say
+# how far we are from upstream, which is always >0 for vmu_core.* because of our
+# deviations; this says whether *upstream* has moved, which is the question that
+# decides whether a patch needs re-checking.
+printf '\nupstream changes in the vendored files:\n'
+for f in cardfs.c cardfs.h vmu_core.c vmu_core.h; do
+    up="$UPSTREAM/psp/app/$f"
+    if [ ! -f "$up" ]; then
+        printf '  %-12s not in upstream (renamed or removed?) \n' "$f"
+    elif diff -q "src/$f" "$up" >/dev/null 2>&1; then
+        printf '  %-12s unchanged upstream, matches ours\n' "$f"
+    else
+        # The hunk headers are enough to see which regions upstream touched.
+        n=$(diff -u "src/$f" "$up" | grep -cE '^@@' || true)
+        printf '  %-12s %s differing region(s) vs ours\n' "$f" "$n"
+    fi
+done
 echo "deliberate deviations from upstream:"
 check "trimmed flash"          vmu_core.c 'vmu_core_create_sized'
 check "flash accessors"        vmu_core.c 'vmu_core_flash_mut'
