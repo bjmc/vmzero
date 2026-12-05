@@ -22,10 +22,12 @@ SOFTWARE.
 
 ---
 
-This project vendors and derives from third-party MIT-licensed code, which
-remains under its own copyright:
+This project is MIT-licensed throughout. It vendors and derives from
+third-party MIT-licensed code, whose copyright notices are retained at the top
+of the files concerned:
 
-  - src/vmu_core.c, src/vmu_core.h: PSP2DC (https://github.com/pleft/PSP2DC),
-    derived from libevmu / ElysianVMU, Copyright (c) 2023 Falco Girgis.
-
-The full licence texts are in licenses/. See LICENSES.md for details.
+  src/vmu_core.c, src/vmu_core.h
+      libevmu / ElysianVMU, Copyright (c) 2023 Falco Girgis
+      https://github.com/gyrovorbis/libevmu
+      Copied from psp/app/ in PSP2DC: https://github.com/pleft/PSP2DC
+      The full libevmu MIT text is reproduced at the top of vmu_core.c.

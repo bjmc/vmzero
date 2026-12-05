@@ -6,9 +6,10 @@ screen.
 
 The emulator core is [`psp/app/vmu_core.c`](https://github.com/pleft/PSP2DC)
 from PSP2DC, itself derived from Falco Girgis's
-[libevmu](https://github.com/gyrovorbis/libevmu). Both are MIT-licensed; see
-[`licenses/`](licenses). The Flipper front end, the canvas renderer and the
-splash screen are original to this project.
+[libevmu](https://github.com/gyrovorbis/libevmu). All three are MIT-licensed;
+see [`LICENSE`](LICENSE), and the notices at the top of the vendored files.
+The Flipper front end, the canvas renderer and the splash screen are original
+to this project.
 
 ## Screenshots
 
