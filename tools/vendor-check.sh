@@ -1,18 +1,31 @@
 #!/bin/sh
-# Report how far the vendored files have drifted from upstream PSP2DC.
+# Report how far the vendored files have drifted from upstream PSP2DC, and check
+# that each deviation we deliberately made is still present.
 #
 #   tools/vendor-check.sh          report
-#   tools/vendor-check.sh --fail   exit 1 on any change (pre-commit / CI)
+#   tools/vendor-check.sh --fail   exit 1 on drift or a missing deviation (CI)
 #
 # cardfs.c/.h are expected to be byte-identical: if they change, upstream moved
-# and we should adopt the new version. vmu_core.* are expected to differ (see the
-# headers), so a change there means upstream moved under our patches and the
-# three documented deviations need re-checking.
+# and we should adopt the new version. vmu_core.* are expected to differ, so a
+# change there means upstream moved under our patches and every deviation listed
+# below needs re-checking.
 set -e
 cd "$(dirname "$0")/.."
 
 UPSTREAM=${UPSTREAM:-scratch/upstream}
 [ -d "$UPSTREAM/psp/app" ] || { echo "run 'just upstream' first" >&2; exit 1; }
+
+# Each deviation: a name, and a string that must still appear in our copy.
+# Keep this in step with the notes in src/vmu_core.h.
+check() {
+    name=$1 file=$2 needle=$3
+    if grep -qF -- "$needle" "src/$file"; then
+        printf '  %-28s present\n' "$name"
+    else
+        printf '  %-28s MISSING from src/%s\n' "$name" "$file"
+        FAIL=1
+    fi
+}
 
 FAIL=0
 printf '%-12s %-10s %s\n' FILE STATE DETAIL
@@ -29,11 +42,19 @@ done
 
 echo
 echo "upstream HEAD: $(cd "$UPSTREAM" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-echo "expected patches in vmu_core.*: trimmed flash (accessors + sized alloc),"
-echo "game_blocks() on a short image, vmu_core_halted/flash_mut/flash_len, flash_dirty."
+echo "deliberate deviations from upstream:"
+check "trimmed flash"          vmu_core.c 'vmu_core_create_sized'
+check "flash accessors"        vmu_core.c 'vmu_core_flash_mut'
+check "flash_len"              vmu_core.c 'vmu_core_flash_len'
+check "flash_dirty"            vmu_core.c 'vmu_core_flash_dirty'
+check "vmu_core_halted"        vmu_core.c 'int vmu_core_halted'
+check "wake_halted"            vmu_core.c 'static void wake_halted'
+check "P3INT guard"            vmu_core.c 'p3int_armed'
+check "SLEEP-bit presentation" vmu_core.c 'c->hold_bit = VMU_BTN_SLEEP'
 
 if [ "${1:-}" = "--fail" ] && [ "$FAIL" -ne 0 ]; then
     echo
-    echo "cardfs.* differs from upstream but is meant to be verbatim." >&2
+    echo "vendored files drifted, or a documented deviation went missing." >&2
+    echo "Re-check src/vmu_core.h's deviation notes before adopting upstream." >&2
     exit 1
 fi
