@@ -50,7 +50,7 @@ check "flash_dirty"            vmu_core.c 'vmu_core_flash_dirty'
 check "vmu_core_halted"        vmu_core.c 'int vmu_core_halted'
 check "wake_halted"            vmu_core.c 'static void wake_halted'
 check "P3INT guard"            vmu_core.c 'p3int_armed'
-check "SLEEP-bit presentation" vmu_core.c 'c->hold_bit = VMU_BTN_SLEEP'
+check "one-shot wake latch"    vmu_core.c 'c->wake_pending = 1'
 
 if [ "${1:-}" = "--fail" ] && [ "$FAIL" -ne 0 ]; then
     echo

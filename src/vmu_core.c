@@ -124,7 +124,7 @@ struct VmuCore {
     uint16_t pc;
     uint8_t  cc;                 /* cycles of the last instruction fetched */
     unsigned buttons;
-    unsigned hold_bit;           /* the pressed bit being handed to that routine */
+    int      wake_pending;       /* one P3 read still to report SLEEP, then done */
     unsigned sleep_frames;       /* consecutive frames the CPU could not leave HALT */
     int      p3int_armed;        /* the game wrote P3INT: it can wake itself */
     int      in_poll;            /* poll_buttons() is writing, not the game */
@@ -213,9 +213,10 @@ static void bz_sink(VmuCore *c, unsigned addr)
 
 static unsigned port3(const VmuCore *c)
 {
-    /* A press being handed to the sleep routine reads as the bit it is waiting
-     * for, so that routine takes its resume path instead of re-entering HALT. */
-    unsigned buttons = c->hold_bit ? (c->buttons | c->hold_bit) : c->buttons;
+    /* While a wake is pending, the routine that is deciding whether to resume
+     * reads this as SLEEP held. That is not a key press: the single P3 read
+     * clears wake_pending, so the bit is gone by the routine's next read. */
+    unsigned buttons = c->wake_pending ? (c->buttons | VMU_BTN_SLEEP) : c->buttons;
     return (R(P3DDR) | (uint8_t)~R(P3) | (~buttons & 0xff)) & 0xff;
 }
 
@@ -247,7 +248,7 @@ static unsigned read_data(VmuCore *c, unsigned addr)
     case T1H: return (uint8_t)c->t1h;
     case VRMAD2: return 0xfe | (R(VRMAD2) & 1);
     case P1: return 0;
-    case P3: { unsigned v = port3(c); c->hold_bit = 0; return v; }
+    case P3: { unsigned v = port3(c); c->wake_pending = 0; return v; }
     case P7: return 0xf0 | R(P7);
     case OCR: return 0x4c | R(OCR);
     default:
@@ -1006,18 +1007,23 @@ static void poll_buttons(VmuCore *c)
 
 static void wake_halted(VmuCore *c)
 {
-    if (!(R(PCON) & 1)) { c->hold_bit = 0; c->sleep_frames = 0; return; }
+    if (!(R(PCON) & 1)) { c->sleep_frames = 0; return; }
     /* A game that writes P3INT can be woken by poll_buttons() the way libevmu
      * intends. Only one that never does is stranded, so only help that one. */
-    if (c->p3int_armed) { c->hold_bit = 0; return; }
+    if (c->p3int_armed) return;
     /* A game that halts normally is back within a frame or two, so wait before
      * assuming the halt needs help: acting on the first one hands every game a
      * SLEEP key it never pressed and leaves it asleep for good. */
     if (++c->sleep_frames < WAKE_HALT_FRAMES) return;
-    if (!c->buttons) { c->hold_bit = 0; return; }
-    /* The routine above accepts no wake key but SLEEP, so a press is presented as
-     * that key. Anything else re-enters HALT and the game can never be resumed. */
-    c->hold_bit = VMU_BTN_SLEEP;
+    /* A wake is already on its way and the routine has not read P3 yet. Keep the
+     * CPU running so it can: re-arming here would put the bit back in front of
+     * the routine on every frame a key is held. */
+    if (c->wake_pending) { write_data(c, PCON, R(PCON) & ~1u); return; }
+    if (!c->buttons) return;
+    /* Nothing can break this halt by itself, and the routine it entered accepts
+     * no wake key but SLEEP. Offer it once, and let the read that sees it be the
+     * only time it exists. */
+    c->wake_pending = 1;
     write_data(c, PCON, R(PCON) & ~1u);
 }
 
@@ -1126,7 +1132,7 @@ void vmu_core_reset(VmuCore *c)
     c->bz_t1lr = c->bz_t1lc = 0;
     c->bz_period = c->bz_inv = 0;
     c->buttons = 0;                              /* the buttons */
-    c->hold_bit = 0;
+    c->wake_pending = 0;
     c->sleep_frames = 0;
     c->p3int_armed = 0;
     c->in_poll = 0;
