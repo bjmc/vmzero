@@ -14,15 +14,11 @@
  *      card it was cut from still reports where it ends.
  *   3. vmu_core_halted() and vmu_core_screen_on(), so the host can stop
  *      stepping and darken the backlight without faking the BIOS.
- *   4. Waking a game that cannot be woken by a button (see below).
+ *   4. Waking a sleeping game (see vmu_core_halted below).
  *
- * Deviation 4 is not a port of an upstream fix: libevmu has the same freeze.
- * Its evmu_cpu.h still carries the TODO "implement/respect halted flags", and
- * its EvmuGamepad_pollButtons_() only touches PCON when P3INT bit 2 is set, so
- * a game that never sets that bit -- SkiesOfArcadiaPinataQuest, LinearWatch --
- * can never be woken there either. Running that game through libevmu proper
- * reproduces the freeze: it animates, halts at 36 s, and then draws nothing for
- * 100+ seconds. So if upstream ever fixes this, expect to reconcile the two.
+ * Deviation 4 is not a port of an upstream fix: libevmu has the same freeze,
+ * since its evmu_cpu.h still carries the TODO "implement/respect halted flags".
+ * If upstream ever fixes it, expect to reconcile the two.
  */
 #ifndef PSP2DC_VMU_CORE_H
 #define PSP2DC_VMU_CORE_H
@@ -96,12 +92,10 @@ int      vmu_core_bios_exit(const VmuCore *c);
  * by a port interrupt. Exposing it lets the host darken the backlight and stop
  * stepping without faking the BIOS's own sleep routine. */
 int      vmu_core_halted(const VmuCore *c);
-/* The core wakes a halted CPU whose game never enabled the port-3 interrupt: it
- * never sets P3INT bit 2, so nothing can break the halt for it, and its own idle
- * timeout leaves it dark and unresponsive for good (SkiesOfArcadiaPinataQuest at
- * about 54 s, and LinearWatch at about 59.5 s). Such a game is presented with the
- * SLEEP bit when a button is held, which is the key its wake routine accepts, and
- * the game resumes with its display on. Games that do enable the interrupt are
- * left entirely to libevmu's own behaviour. */
+/* The Flipper Zero has six buttons where a VMU has eight: MODE and SLEEP do not
+ * exist here. MODE is not implemented -- it needs the BIOS's GAME/TIME/FILE
+ * screens, which this app does not have -- and SLEEP is not a key either. But a
+ * game's own idle timeout can halt the CPU and only SLEEP wakes it, so a button
+ * press is reported to a halted game as SLEEP and the game resumes. */
 
 #endif

@@ -213,9 +213,8 @@ static void bz_sink(VmuCore *c, unsigned addr)
 
 static unsigned port3(const VmuCore *c)
 {
-    /* While a wake is pending, the routine that is deciding whether to resume
-     * reads this as SLEEP held. That is not a key press: the single P3 read
-     * clears wake_pending, so the bit is gone by the routine's next read. */
+    /* a pending wake reads as SLEEP held; the P3 read below clears it, so the
+     * game sees it once and never as a held key */
     unsigned buttons = c->wake_pending ? (c->buttons | VMU_BTN_SLEEP) : c->buttons;
     return (R(P3DDR) | (uint8_t)~R(P3) | (~buttons & 0xff)) & 0xff;
 }
@@ -981,48 +980,32 @@ static void poll_buttons(VmuCore *c)
     if (p3int & 0x01) c->int_req |= 1u << IRQ_P3;
 }
 
-/* Wake a halted CPU that no port interrupt will ever reach.
+/* Wake a game that has halted and can no longer be reached by a button.
  *
- * libevmu leaves a game to arm P3INT itself, so a game that never sets bit 2 of it
- * can never be woken by a button. Such a game still halts, and when it does it
- * arms timer 1 as a wake source and sits in a routine that decides, on waking,
- * whether to resume or go straight back to sleep:
+ * A game's idle timeout halts the CPU, and only the VMU's SLEEP key resumes it
+ * -- any other button sends it straight back to HALT. The Flipper has no SLEEP
+ * key, so without this a sleeping game stays dark for good: SkiesOfArcadiaPinataQuest
+ * at about 54 s, LinearWatch at about 59.5 s.
  *
- *     pc 114a: read P3 once. Any ordinary button re-enters HALT, via the timer-1
- *     ISR at 001b. The VMU's own SLEEP key -- P3 bit 7 -- takes the resume path
- *     instead, and the game carries on with its display switched back on.
- *
- * So the key that routine wants is SLEEP, and nothing else will do. Presenting a
- * press as that bit is what stops SkiesOfArcadiaPinataQuest going dark for good
- * at about 54 s and staying that way.
- *
- * Two guards keep this away from games that do not need it. p3int_armed means the
- * game armed the port interrupt itself and poll_buttons() already has the wake, so
- * forcing one there only fights the game (VMU Racer spins on pc=0000 with PCON
- * bit 7 set). And a game that halts normally is running again within a frame or
- * two, so a halt has to persist before it counts as one nothing can leave --
- * otherwise every game gets handed a SLEEP key it never pressed. */
+ * Two guards. A game that armed P3INT bit 2 can be woken by poll_buttons() the
+ * way libevmu intends, so it is left alone. And a game that halts normally is
+ * running again within a frame or two, so a halt has to persist before it counts
+ * as one nothing can leave. */
 
 #define WAKE_HALT_FRAMES 12
 
 static void wake_halted(VmuCore *c)
 {
     if (!(R(PCON) & 1)) { c->sleep_frames = 0; return; }
-    /* A game that writes P3INT can be woken by poll_buttons() the way libevmu
-     * intends. Only one that never does is stranded, so only help that one. */
+    /* it armed the port interrupt, so a button already wakes it */
     if (c->p3int_armed) return;
-    /* A game that halts normally is back within a frame or two, so wait before
-     * assuming the halt needs help: acting on the first one hands every game a
-     * SLEEP key it never pressed and leaves it asleep for good. */
+    /* a halt that clears by itself needs no help */
     if (++c->sleep_frames < WAKE_HALT_FRAMES) return;
-    /* A wake is already on its way and the routine has not read P3 yet. Keep the
-     * CPU running so it can: re-arming here would put the bit back in front of
-     * the routine on every frame a key is held. */
+    /* keep it running until the routine reads P3: re-arming would show the game
+     * SLEEP on every frame the key is held */
     if (c->wake_pending) { write_data(c, PCON, R(PCON) & ~1u); return; }
     if (!c->buttons) return;
-    /* Nothing can break this halt by itself, and the routine it entered accepts
-     * no wake key but SLEEP. Offer it once, and let the read that sees it be the
-     * only time it exists. */
+    /* offer SLEEP once; the P3 read that sees it is the only time it exists */
     c->wake_pending = 1;
     write_data(c, PCON, R(PCON) & ~1u);
 }
