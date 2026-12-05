@@ -7,9 +7,12 @@ App(
     fap_category="Games",
     fap_version="0.1",
     fap_icon="vmzero.png",
-    fap_description="Minimal VMU (Dreamcast memory card) emulator",
-    fap_author="vmzero",
-    # scratch/ holds the firmware SDK clone; its C files are not ours.
+    fap_description="Dreamcast VMU Emulator",
+    fap_author="Brendan McCollam",
+    fap_weburl="https://github.com/bjmc/vmzero",
+    # `sources` entries are recursive globs, not paths: "src/*.c" means "*.c in
+    # any directory called src", at any depth. scratch/ holds clones that have
+    # their own src/ (flipper-firmware, upstream), so it must be excluded or
+    # their sources are compiled into this app.
     sources=["src/*.c", "!scratch"],
-    fap_icon_assets="images",
 )
